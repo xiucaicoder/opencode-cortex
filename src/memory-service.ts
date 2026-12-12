@@ -510,6 +510,40 @@ ${requiredString(input.content, "content")}`);
     });
   }
 
+  /** Keep the newer source. Never accept generated replacement text. */
+  async consolidate(older: MemoryRecord, newer: MemoryRecord,
+    action: "duplicate" | "merge" | "correct" | "conflict", signal: AbortSignal): Promise<boolean> {
+    if (older.id === newer.id || older.category !== newer.category) return false;
+    if (action !== "conflict" && older.title !== newer.title) return false;
+    const content = action === "merge" ? older.content + "\n" + newer.content : newer.content;
+    if ([...content].length > MAX_CONTENT_CHARS) return false;
+    const files = normalizeRelatedFiles([...new Set([...older.related_files, ...newer.related_files])]);
+    this.assertNoSecrets({ title: newer.title, content, related_files: files, source_ref: newer.source_ref ?? undefined });
+    const rewrite = action === "merge" || files.length !== newer.related_files.length;
+    const vector = rewrite && action !== "conflict" ? await this.embed(newer.title + "\n" + content) : undefined;
+    return this.store.inTransaction(async store => {
+      const conflicts = await store.listConflictSummaries();
+      for (const input of [older, newer]) {
+        const row = await store.getById(input.id);
+        if (!row || row.status !== "active" || row.version !== input.version || row.source !== "auto" ||
+            row.review_note !== null || conflicts.some(c => c.id === input.id)) return false;
+      }
+      if (signal.aborted) return false;
+      if (action === "conflict") {
+        await store.recordConflict(older.id, older.version, {
+          title: newer.title, category: newer.category, content: newer.content,
+          source_ref: newer.source_ref ?? "memory:" + newer.id, blocksRecall: false,
+        });
+        return true;
+      }
+      const now = Date.now();
+      if (vector && !await store.update({ ...newer, content, related_files: files, updated_at: now },
+          newer.version, vector)) throw new Error("stale dream target");
+      if (!await store.archive(older.id, older.version, now)) throw new Error("stale dream source");
+      return true;
+    });
+  }
+
   /** Commit accepted memories and their checkpoint together. */
   async applyExtractionBatch(
     sessionID: string,

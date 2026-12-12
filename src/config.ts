@@ -40,6 +40,7 @@ export interface CortexConfig {
   searchMinScore: number;
   /** Extra regular expressions rejected in title/content/related_files/source_ref. */
   blockedPatterns: string[];
+  dreaming: boolean;
   /** Capture extraction output to dry-run.jsonl instead of writing memories. */
   autoCaptureDryRun: boolean;
   /** Append redacted raw model output to debug-capture.jsonl for diagnosis. */
@@ -109,6 +110,7 @@ const DEFAULTS: CortexConfig = {
   dedupRelatedLimit: 3,
   searchMinScore: 0.35,
   blockedPatterns: [],
+  dreaming: true,
   autoCaptureDryRun: false,
   debugCapture: false,
   opencodeProvider: "opencode-go",
@@ -316,6 +318,7 @@ export function loadConfig(directory: string): CortexConfig {
           return value;
         })
       : [],
+    dreaming: booleanField(raw, "dreaming", DEFAULTS.dreaming),
     autoCaptureDryRun: booleanField(raw, "autoCaptureDryRun", DEFAULTS.autoCaptureDryRun),
     debugCapture: booleanField(raw, "debugCapture", DEFAULTS.debugCapture),
     opencodeProvider: stringField(raw, "opencodeProvider", DEFAULTS.opencodeProvider),

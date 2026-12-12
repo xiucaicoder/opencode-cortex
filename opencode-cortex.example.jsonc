@@ -27,6 +27,9 @@
   // 开启后自动提取只写 <storagePath>/dry-run.jsonl，不写记忆库
   "autoCaptureDryRun": false,
 
+  // 空闲 5 分钟整理已确认的自动记忆，24 小时最多一次
+  "dreaming": true,
+
   // 诊断：开启后把脱敏后的模型原始输出写入 <storagePath>/debug-capture.jsonl
   // 文件权限 0600，只保留 3 天（自动清理），用于定位提取/核验问题
   "debugCapture": false,

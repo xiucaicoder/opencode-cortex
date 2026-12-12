@@ -48,6 +48,7 @@ bun run scripts/smoke.ts
 - Bound increments by message count and text budget, resuming oversized messages at their saved offset. Commit accepted automatic memories and their extraction checkpoint together. On generation, parsing or storage failure, retain the batch and apply stepped `failureBackoffMinutes` (default `[1, 2, 5]`).
 - Persist idle jobs before debounce. On restart recover pending jobs, drain backlogs and bound active retries by the configured schedule. Keep `cortex stats` read-only. Include queue and metrics tables in encrypted backups.
 - Only adjacent explicit user adoption qualifies an assistant conclusion. AI-summarized + briefly confirmed conclusions are stored as `tentative` (`review_note = 'tentative'`), penalized on recall (`scorePenalty`, default `0.85`), and auto-archived after `ttlDays` (default 14) without recall.
+- Dreaming is a separate daily idle pass over confirmed, conflict-free auto pairs. Never write model-generated prose. Check both versions and archive transactionally. Corrections require a newer explicit user source.
 - Conversation text is redacted with the same rules as writes before it is sent to the model; never log matched content.
 - `autoCaptureDryRun` appends candidates to `dry-run.jsonl` instead of writing memories.
 - New memory ids are 8 hex characters; collision retries may lengthen them.

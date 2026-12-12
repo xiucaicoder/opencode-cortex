@@ -70,6 +70,7 @@ export function createTestRuntime(
     dedupRelatedLimit: 3,
     searchMinScore: 0.35,
     blockedPatterns: [],
+    dreaming: true,
     autoCaptureDryRun: false,
     debugCapture: false,
     opencodeProvider: "opencode-go",

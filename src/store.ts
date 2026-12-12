@@ -668,7 +668,7 @@ export class MemoryStore {
     }).immediate();
   }
 
-  private async getMetaWith(db: Database, key: string): Promise<string | null> {
+  private async getMetaWith(db: Database | Transaction, key: string): Promise<string | null> {
     const row = (await db.get("SELECT value FROM project_meta WHERE key = ?", key)) as
       | { value?: string }
       | null;
@@ -676,13 +676,13 @@ export class MemoryStore {
   }
 
   async getMeta(key: string): Promise<string | null> {
-    const db = await this.connection();
+    const db = await this.query();
     if (this.readOnlySchema?.hasMeta === false) return null;
     return this.getMetaWith(db, key);
   }
 
   async setMeta(key: string, value: string): Promise<void> {
-    const db = await this.connection();
+    const db = await this.query();
     await db.run(
       "INSERT INTO project_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
       key,
@@ -1055,6 +1055,38 @@ export class MemoryStore {
     const db = await this.query();
     await db.run(`INSERT INTO memory_evidence_times (memory_id, evidence_at) VALUES (?, ?)
       ON CONFLICT(memory_id) DO UPDATE SET evidence_at = excluded.evidence_at`, id, at);
+  }
+
+  // Bound the daily scan by changed rows. Never feed unresolved cases back
+  // into automatic maintenance, even if their conflict is non-blocking.
+  async dreamCandidates(after: number, afterId: string, before: number, threshold: number) {
+    const db = await this.query();
+    const eligible = `status='active' AND source='auto' AND review_note IS NULL
+      AND NOT EXISTS (SELECT 1 FROM memory_conflicts c
+        WHERE c.memory_id=memories.id AND c.memory_version=memories.version)`;
+    const rows = await db.all(`SELECT * FROM memories WHERE ${eligible}
+      AND (updated_at > ? OR (updated_at = ? AND id > ?)) AND updated_at < ?
+      ORDER BY updated_at, id LIMIT 10`, after, after, afterId, before) as Record<string, unknown>[];
+    const pairs: [MemoryRecord, MemoryRecord][] = [];
+    const used = new Set<string>();
+    for (const row of rows) {
+      const a = rowToRecord(row);
+      if (used.has(a.id)) continue;
+      const neighbors = await db.all(`SELECT *, 1 - vector_distance_cos(vector,
+        (SELECT vector FROM memories WHERE id=?)) AS score FROM memories
+        WHERE ${eligible} AND category=? AND id<>?
+        ORDER BY (title = ?) DESC, score DESC, id LIMIT 12`, a.id, a.category, a.id, a.title) as Record<string, unknown>[];
+      const match = neighbors.find(b => Number(b.score) >= threshold && !used.has(String(b.id)));
+      if (!match) continue;
+      const b = rowToRecord(match);
+      used.add(a.id);
+      used.add(b.id);
+      pairs.push([a,b]);
+    }
+    const last = rows.at(-1);
+    return { pairs, cursor: last && rows.length === 10
+      ? { at: Number(last.updated_at), id: String(last.id) }
+      : { at: before, id: "" } };
   }
 
   async findNearest(vector: Float32Array, limit = 1): Promise<NearestMemory[]> {

@@ -1,3 +1,4 @@
+import { dream } from "./dream.js";
 import { ExtractionQueue } from "./extraction-queue.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -113,9 +114,20 @@ const OpenCodeCortexPlugin: Plugin = {
       log("memory backup failed", { error: errorMessage(error) });
     });
 
+    const active = new Set<string>();
+    let dreamTimer: ReturnType<typeof setTimeout> | undefined;
+    let dreaming: Promise<void> | undefined;
+    let cancelDream: AbortController | undefined;
+    const pauseDream = () => {
+      clearTimeout(dreamTimer);
+      cancelDream?.abort();
+    };
+
     await ctx.session.hook("prompt", async (event) => {
       // Cancel any pending idle extraction so background LLM calls never compete
       // with the user's active turn on self-hosted GPUs.
+      pauseDream();
+      active.add(event.sessionID);
       queue.pause(event.sessionID);
       if (config.injectOn === "always") injectionCache.clear(event.sessionID);
     });
@@ -203,12 +215,13 @@ const OpenCodeCortexPlugin: Plugin = {
     });
 
     const createGenerateForSession =
-      (sessionID?: string) =>
+      (sessionID?: string, cancel?: AbortSignal) =>
       async (prompt: string): Promise<string> => {
         const model = await resolveModelRef(ctx, config, sessionID ? sessionModels.get(sessionID) : undefined);
         const response = await ctx.experimental.generate.text(
           { prompt, model },
-          { signal: AbortSignal.timeout(config.autoExtract.timeoutMs) }
+          { signal: cancel ? AbortSignal.any([cancel, AbortSignal.timeout(config.autoExtract.timeoutMs)])
+            : AbortSignal.timeout(config.autoExtract.timeoutMs) }
         );
         return response.text;
       };
@@ -275,6 +288,19 @@ const OpenCodeCortexPlugin: Plugin = {
     });
     await queue.restore().catch(() => log("extraction queue restore failed"));
     await ctx.session.hook("experimental.idle", async (event) => {
+      active.delete(event.sessionID);
+      clearTimeout(dreamTimer);
+      if (config.dreaming && config.autoExtract.enabled && !config.autoCaptureDryRun && !active.size && !event.background?.length) {
+        dreamTimer = setTimeout(() => {
+          if (active.size || dreaming) return;
+          cancelDream = new AbortController();
+          const signal = cancelDream.signal;
+          dreaming = dream(runtime, createGenerateForSession(event.sessionID, signal), getMessages, signal)
+            .catch(() => { if (!signal.aborted) log("dream failed"); })
+            .finally(() => { dreaming = undefined; cancelDream = undefined; });
+        }, 300_000);
+        dreamTimer.unref?.();
+      }
       await queue.idle(event.sessionID, JSON.stringify(sessionModels.get(event.sessionID)) ?? null)
         .catch(() => log("extraction queue persist failed"));
     });
@@ -285,7 +311,9 @@ const OpenCodeCortexPlugin: Plugin = {
         for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
           const location = (event as { location?: { directory?: string } }).location?.directory;
           if (location && location !== ctx.location.directory) continue;
-          if (event.type === "session.compaction.ended") {
+          if (event.type === "session.execution.failed" || event.type === "session.execution.interrupted") {
+            active.delete(event.data.sessionID);
+          } else if (event.type === "session.compaction.ended") {
             log("memory context: compaction event received", {
               session_id: event.data.sessionID,
               reason: event.data.reason,
@@ -297,6 +325,7 @@ const OpenCodeCortexPlugin: Plugin = {
           } else if (event.type === "session.deleted") {
             const sessionID = (event.data as { sessionID?: string }).sessionID;
             if (sessionID) {
+              active.delete(sessionID);
               await queue.remove(sessionID).catch(() => log("extraction queue cleanup failed"));
               injectionCache.clear(sessionID);
               turnRecallCache.clear(sessionID);
@@ -313,6 +342,8 @@ const OpenCodeCortexPlugin: Plugin = {
     })();
 
     return async () => {
+      pauseDream();
+      await dreaming;
       await queue.close();
       await Promise.all(metrics);
       controller.abort();
