@@ -12,6 +12,7 @@ export interface Runtime {
   config: CortexConfig;
   project: ProjectInfo;
   service: MemoryService;
+  store: MemoryStore;
 }
 
 /** Inspect the existing database without initializing a writer, model or log. */
@@ -50,5 +51,5 @@ export function createRuntime(
     encryption: resolveEncryption(config),
   });
   const service = new MemoryService(config, project, store, new LocalEmbedder(config));
-  return { config, project, service };
+  return { config, project, service, store };
 }

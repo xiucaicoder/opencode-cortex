@@ -26,6 +26,7 @@ export type Actor = "tool" | "auto" | "import";
 export interface VerifiedMutation extends MutateInput {
   source_ref: string;
   evidence_at?: number;
+  tentative?: boolean;
   comparisons?: Array<{ id: string; version: number; relation: "same" | "distinct" | "conflict" }>;
 }
 
@@ -37,6 +38,7 @@ export interface MemoryHit {
   related_files: string[];
   source: MemorySource;
   source_ref?: string;
+  tentative?: boolean;
   updated_at: number;
   version: number;
 }
@@ -102,7 +104,7 @@ export interface AutoMutation extends VerifiedMutation {
 
 export { MemoryError };
 
-const MAX_CONTENT_CHARS = 200;
+export const MAX_CONTENT_CHARS = 400;
 
 const SKIPPABLE_AUTO_ERRORS = new Set([
   "archived", "blocked_secret", "stale_evidence", "content_too_long", "duplicate", "duplicate_protected",
@@ -176,6 +178,7 @@ function toHit(record: MemoryRecord): MemoryHit {
     related_files: record.related_files,
     source: record.source,
     ...(record.source_ref ? { source_ref: record.source_ref } : {}),
+    ...(record.review_note === "tentative" ? { tentative: true } : {}),
     updated_at: record.updated_at,
     version: record.version,
   };
@@ -247,11 +250,43 @@ export class MemoryService {
       includeConflicts,
       minScore: includeConflicts ? 0 : this.config.searchMinScore,
       relatedFile,
+      tentativeScorePenalty: this.config.tentative.enabled ? this.config.tentative.scorePenalty : 1,
     });
     if (!includeConflicts && hits.length > 0) {
       await this.store.recordRecalls(hits.map((hit) => hit.id)).catch(() => {});
     }
     return hits.map(toHit);
+  }
+
+  /** Semantic recall used by the per-turn context hook (stricter score threshold, bounded hits). */
+  async searchForAutoRecall(query: string, relatedFile?: string): Promise<MemoryHit[]> {
+    await this.ready();
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    const safeLimit = Math.max(1, Math.min(20, Math.trunc(this.config.autoRecall.maxItems || 3)));
+    const vector = await this.embed(trimmed);
+    const hits = await this.store.search(trimmed, vector, safeLimit, {
+      includeConflicts: false,
+      minScore: this.config.autoRecall.minScore,
+      relatedFile,
+      tentativeScorePenalty: this.config.tentative.enabled ? this.config.tentative.scorePenalty : 1,
+    });
+    if (hits.length > 0) {
+      await this.store.recordRecalls(hits.map((hit) => hit.id)).catch(() => {});
+    }
+    return hits.map(toHit);
+  }
+
+  /** Archive stale tentative entries that have not been recalled within ttlDays. */
+  async archiveStaleTentative(now = Date.now()): Promise<number> {
+    if (!this.config.tentative.enabled) return 0;
+    await this.ready();
+    const cutoff = now - this.config.tentative.ttlDays * 86_400_000;
+    const archived = await this.store.archiveStaleTentative(cutoff, now);
+    if (archived > 0) {
+      log("tentative memories archived", { count: archived, ttl_days: this.config.tentative.ttlDays });
+    }
+    return archived;
   }
 
   async listConflicts(): Promise<MemoryConflict[]> {
@@ -482,9 +517,9 @@ ${requiredString(input.content, "content")}`);
     next: ExtractionCursor,
     at: number | null,
     items: AutoMutation[]
-  ): Promise<{ added: number; updated: number; skipped: number; conflicts: number } | null> {
+  ): Promise<{ added: number; updated: number; skipped: number; conflicts: number; duplicates: number } | null> {
     await this.ready();
-    const result = { added: 0, updated: 0, skipped: 0, conflicts: 0 };
+    const result = { added: 0, updated: 0, skipped: 0, conflicts: 0, duplicates: 0 };
     const prepared: Array<{ input: AutoMutation; vector: Float32Array }> = [];
     for (const input of items) {
       try {
@@ -526,6 +561,7 @@ ${requiredString(input.content, "content")}`);
             continue;
           }
           if (!isRejectedAutoItem(error)) throw error;
+          if (error.code === "duplicate" || error.code === "duplicate_protected") result.duplicates++;
           result.skipped++;
           log("auto extraction: item skipped", { code: error.code, action: input.action });
         }
@@ -578,6 +614,7 @@ ${requiredString(input.content, "content")}`);
           content,
           related_files: relatedFiles,
           source_ref: sourceRef,
+          review_note: null,
           updated_at: input.updated_at ?? Date.now(),
         },
         existing.version,
@@ -644,11 +681,12 @@ ${requiredString(input.content, "content")}`);
 
     const nearest = await this.store.findNearest(vector, this.config.dedupRelatedLimit);
     const close = nearest.filter((item) => item.similarity >= this.config.dedupRejectThreshold);
+    const hasExplicitComparisons = verified?.comparisons !== undefined;
     const duplicate = close.find((existing) => {
-      if (!verified) return !numericConflict(content, existing.content);
+      if (!hasExplicitComparisons) return !numericConflict(content, existing.content);
       if (title === existing.title && content === existing.content) return true;
       return !numericConflict(content, existing.content) &&
-        verified.comparisons?.some(({ id, version, relation }) =>
+        verified!.comparisons!.some(({ id, version, relation }) =>
           id === existing.id && version === existing.version && relation === "same");
     });
     if (duplicate) {
@@ -658,8 +696,8 @@ ${requiredString(input.content, "content")}`);
           id: duplicate.id, similarity: roundSimilarity(duplicate.similarity),
         });
     }
-    const uncertain = close.filter((existing) => verified
-      ? !verified.comparisons?.some(({ id, version, relation }) =>
+    const uncertain = close.filter((existing) => hasExplicitComparisons
+      ? !verified!.comparisons!.some(({ id, version, relation }) =>
           id === existing.id && version === existing.version && relation === "distinct")
       : numericConflict(content, existing.content));
     if (uncertain.length) {
@@ -668,11 +706,14 @@ ${requiredString(input.content, "content")}`);
           await this.checkEvidenceTime(existing.id, verified.evidence_at);
         }
         for (const existing of uncertain) {
+          const blocksRecall = verified.tentative
+            ? false
+            : (title === existing.title && numericConflict(content, existing.content)) ||
+              Boolean(verified.comparisons?.some(({ id, version, relation }) =>
+                id === existing.id && version === existing.version && relation === "conflict"));
           await this.store.recordConflict(existing.id, existing.version, {
             title, category, content, source_ref: verified.source_ref,
-            blocksRecall: (title === existing.title && numericConflict(content, existing.content)) ||
-              Boolean(verified.comparisons?.some(({ id, version, relation }) =>
-                id === existing.id && version === existing.version && relation === "conflict")),
+            blocksRecall,
           });
         }
       }
@@ -690,7 +731,7 @@ ${requiredString(input.content, "content")}`);
       source,
       source_ref: sourceRef,
       status: "active",
-      review_note: null,
+      review_note: verified?.tentative ? "tentative" : null,
       version: 1,
       created_at: now,
       updated_at: now,
@@ -727,15 +768,31 @@ ${requiredString(input.content, "content")}`);
       if (verified && current.category === category && content !== current.content) {
         await this.checkEvidenceTime(id, verified.evidence_at);
         await this.store.recordConflict(id, current.version, {
-          title, content, category, source_ref: verified.source_ref, blocksRecall: true,
+          title, content, category, source_ref: verified.source_ref, blocksRecall: !verified.tentative,
         });
-        throw new MemoryError("possible_conflict", "现有规则来自人工或导入，已暂缓检索，等待确认", { id });
+        throw new MemoryError(
+          "possible_conflict",
+          verified.tentative
+            ? "现有规则来自人工或导入，已记录待确认候选（原规则保持召回）"
+            : "现有规则来自人工或导入，已暂缓检索，等待确认",
+          { id }
+        );
       }
       throw new MemoryError(
         "protected_source",
         `记忆 ${id} 来源为 ${current.source}，自动提取不能修改`,
         { id, source: current.source }
       );
+    }
+    if (actor === "auto" && verified?.tentative && current.review_note !== "tentative") {
+      if (current.category === category && content !== current.content) {
+        await this.checkEvidenceTime(id, verified.evidence_at);
+        await this.store.recordConflict(id, current.version, {
+          title, content, category, source_ref: verified.source_ref, blocksRecall: false,
+        });
+        throw new MemoryError("possible_conflict", "现有规则已确认，待确认候选不会覆写（原规则保持召回）", { id });
+      }
+      throw new MemoryError("protected_source", `记忆 ${id} 已确认，待确认提取不能覆写`, { id });
     }
 
     if (verified) await this.checkEvidenceTime(id, verified.evidence_at);
@@ -751,6 +808,8 @@ ${requiredString(input.content, "content")}`);
       input.source_ref === undefined ? current.source_ref : input.source_ref.trim() || null;
     this.assertNoSecrets({ title, content, related_files: relatedFiles, source_ref: sourceRef ?? undefined });
 
+    const nextReviewNote =
+      actor === "tool" || actor === "import" || !verified?.tentative ? null : "tentative";
     const vector = embedded ?? await this.embed(`${title}\n${content}`);
     const changes = await this.store.update(
       {
@@ -760,6 +819,7 @@ ${requiredString(input.content, "content")}`);
         content,
         related_files: relatedFiles,
         source_ref: sourceRef,
+        review_note: nextReviewNote,
         updated_at: Date.now(),
       },
       expectedVersion,

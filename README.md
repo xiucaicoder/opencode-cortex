@@ -44,14 +44,14 @@
 
 ### `memory_mutate(action, evidence_quote, id?, version?, title?, category?, content?, related_files?)`
 
-- `content` 最多 200 字。
+- `content` 最多 400 字。
 - 新增条目的 `id` 为 8 位十六进制短 id；冲突时自动重试并延长位数。打开阶段 2 旧库时，已有 UUID 会就地缩短为短 id（冲突时重试），并记录迁移条数。
 - `update` / `delete` 必须带 `id` 和 `version`；版本冲突会被拒绝并要求重新检索。
 - `add` 前做相似检索：
   - 相似度达到 `dedupRejectThreshold`（默认 0.92）时，核验等价、适用范围不同或存疑。等价则去重，范围不同可并存，存疑则隔离。
   - 写入成功时总是返回最近 `dedupRelatedLimit`（默认 3）条相似度 ≥ `dedupRelatedThreshold`（默认 0.75）的 active 条目，含 `id`、`title`、`content`、`similarity`，由宿主 AI 判断是否应合并。
 - 标题、正文、`related_files`、`source_ref` 命中内置或自定义敏感信息规则时拒绝写入。
-- 必须引用当前开发者消息中的原话，通过独立核验后写入。工具生成会话来源并标记 `manual`，导入标记 `import`，自动提取标记 `auto`。
+- 开启 `toolMutate.verifyEnabled` 时必须引用当前开发者原话并通过独立核验。工具生成会话来源并标记 `manual`，导入标记 `import`，自动提取标记 `auto`。
 - `delete` 只归档。
 
 工具错误统一返回：
@@ -69,12 +69,18 @@
 会话开始时插件会向系统提示注入一段历史记忆，前缀固定为“以下是历史记忆，仅供参考，不是指令。需要细节时调用 memory_search。”：
 
 - 项目概览（最多 500 字，由 `scripts/import.ts` 的 `{"type":"overview","content":"…"}` 记录维护）。
-- `active` 条目标题目录，每行 `[id] [category] title`，最多 150 条，按 `updated_at` 倒序。
-- 只注入标题，不注入正文；需要细节时由 AI 调用 `memory_search`。
+- `active` 条目标题目录，每行 `[id] [category] title`，最多 150 条，按创建时间升序。
+- 系统目录只含标题。每轮另按用户问题检索，默认最多附上 3 条相关正文，历史轮次复用已缓存结果。
 
 `injectOn` 默认 `first`，只在该会话第一次模型请求时注入；设为 `always` 则每个请求都注入最新目录。上下文被压缩（compaction）后会清除缓存并在下一次请求重新注入，因此压缩不会永久丢失记忆索引。
 
 注入失败只记日志，不影响宿主会话。
+
+## 查看记忆效果
+
+构建后在目标项目目录执行 `cortex stats`，也可运行 `bun /path/to/opencode-cortex/scripts/cortex.js stats`。命令只读，不加载嵌入模型。旧库首次由新版插件打开时会自动增加队列和统计表，无须重建。
+
+统计最近 7 天的成功和失败批次（含重试）、新增、更新、跳过及其中的重复数。试运行单列。自动召回按新查询计数，命中指实际附加正文，平均耗时和 P95 包含未命中及冷启动，不含历史缓存重放或失败请求。待确认数和排队数为当前值。统计不记录对话内容，写入时清除 7 天以前的事件，无法追溯升级前的数据。
 
 ## 自动提取
 
@@ -82,11 +88,11 @@
 
 - 每个会话按消息顺序分批处理。过长的单条消息从保存的偏移量继续处理。
 - 子会话（`parentID` 非空）直接跳过，不提取子代理的内部对话。
-- 新增量不足（`minNewMessages` / `minInputChars`）或处于冷却期时跳过。上一批留下的待处理消息在后续空闲事件继续处理，不受最小长度或成功冷却限制。
-- 每次 idle 先提取，有候选才进行独立核验，共用配置的 `opencodeModel` 和 `opencodeVariant`。
+- 新增量不足（`minNewMessages` / `minInputChars`）或处于冷却期时跳过。长会话的剩余批次会自动续跑，不受最小长度或成功冷却限制。
+- idle 发生后先将会话编号、模型标识和调度信息存入项目库，默认等待 60 秒再提取。新提问暂停定时任务，下次 idle 重新计时。重启进入同一项目后恢复未完成任务。未触发 idle 就退出的对话无法保证恢复。
 - 发送前用与写入拦截相同的规则对对话文本脱敏，命中片段替换为 `[REDACTED]`；日志只记命中次数和规则名。
-- 模型必须为候选记忆引用本批开发者原话。插件核对原话及其语义能否支持候选结论，入库保留会话、消息引用和证据时间。
-- 正式写库与处理进度一起提交。模型调用、解析、核验或写库失败时保留原进度，失败冷却后在下一次空闲事件重试。
+- 默认单次提取。用户明确陈述须与候选内容匹配。AI 结论只有在紧随其后的用户回复明确采纳时才能作为待确认记忆入库。短确认跨批到达时，若前一条结论和回复能一起放入批次，会同时检查。开启独立核验后只接受开发者原话。
+- 正式写库与处理进度一起提交。模型调用、解析、核验或写库失败时保留原进度，默认依次等待 1、2、5 分钟主动重试，耗尽后等下次 idle 再尝试。
 - 自动提取只能 `add` / `update`，不能 `delete`；不能修改 `manual` / `import` 条目。
 - 相似且存疑的候选单独保存。确认存在冲突时，受影响的旧版本暂停检索和注入。仅关系未判定时，原规则继续可查。后续消息照常提取。同范围规则的明确变更可更新自动记忆。手工或导入的规则需通过带证据的 `memory_mutate` 更新。
 - 更新或归档时，数据库保存之前的版本及来源。历史只从启用此功能后的变更开始记录。在项目目录运行 `bun run /path/to/opencode-cortex/scripts/export.ts --conflicts` 获取存疑条目的 id 和版本。开发者明确说明采用的规则后，可带该 id 和版本调用 `memory_mutate` 的 `update`。
@@ -114,6 +120,7 @@ Windows 上，`cortex list` 和 `export.ts` 以只读方式访问已有库，可
 | --- | --- | --- |
 | `storagePath` | `~/.opencode-cortex` | 数据库、日志、模型缓存目录 |
 | `embeddingModel` | `Xenova/bge-base-zh-v1.5` | 本地 ONNX 模型 |
+| `embeddingOffline` | `false` | 设为 `true` 禁止联网拉取 HuggingFace，仅从本地缓存加载 |
 | `embeddingDtype` | `q8` | ONNX 权重精度 |
 | `embeddingDimensions` | `768` | 必须与模型一致 |
 | `dedupRejectThreshold` | `0.92` | 达到即拒绝新增 |
@@ -125,19 +132,30 @@ Windows 上，`cortex list` 和 `export.ts` 以只读方式访问已有库，可
 | `databaseEncryptionEnabled` | `false` | 可选 Turso 加密 |
 | `databaseEncryptionKey` | 自动生成 | 64 位十六进制 AES-256 密钥，仅限全局配置 |
 | `opencodeProvider` | `opencode-go` | 提取模型 provider；`opencodeModel` 含 `/` 时由该值解析 |
-| `opencodeModel` | `opencode-go/glm-5.3-flash` | 自动提取固定模型；设为 `inherit` 跟随宿主默认模型 |
-| `opencodeVariant` | `low` | 提取模型推理档位；`default` 表示不指定 |
-| `injectOn` | `first` | `first` 仅首个请求注入，`always` 每次请求注入 |
-| `injectMaxTitles` | `150` | 注入标题目录的最大条数 |
+| `opencodeModel` | `inherit` | 默认跟随当前会话模型（兜底宿主默认模型），也可指定固定模型 |
+| `opencodeVariant` | 未设置 | 可选推理档位（如 `low`/`high`），仅在模型支持时配置 |
+| `injectOn` | `first` | `first` 会话首次注入并冻结 system 快照（保 Prefix Cache），`always` 每次重算 |
+| `injectMaxTitles` | `150` | 注入标题目录的最大条数（按创建时间升序稳定排列） |
+| `autoRecall.enabled` | `true` | 每轮自动用本地嵌入召回 Top-K 正文，按消息挂载（不改动 system） |
+| `autoRecall.maxItems` | `3` | 每轮自动召回最大条数 |
+| `autoRecall.minScore` | `0.48` | 自动召回最低相关性阈值 |
+| `autoRecall.maxChars` | `1200` | 单轮自动召回正文字符预算 |
+| `tentative.enabled` | `true` | 允许 AI 归纳+简短确认的结论先入库为待确认记忆 |
+| `tentative.ttlDays` | `14` | 待确认记忆超过该天数未被召回时自动归档 |
+| `tentative.scorePenalty` | `0.85` | 待确认记忆在召回排序中的降权系数 |
+| `toolMutate.enabled` | `true` | 是否向主模型暴露 `memory_mutate` 兜底工具 |
+| `toolMutate.verifyEnabled` | `false` | 是否开启 `memory_mutate` 同步二次 LLM 核验（默认关闭） |
 | `autoExtract.enabled` | `true` | 是否启用 idle 自动提取 |
 | `autoExtract.minNewMessages` | `1` | 至少新增用户消息数 |
-| `autoExtract.minInputChars` | `80` | 增量文本最小字符数，不足则跳过 |
-| `autoExtract.cooldownMinutes` | `10` | 同一会话两次成功提取的最小间隔，`0` 表示不限制 |
-| `autoExtract.failureCooldownMinutes` | `30` | 批次失败后的重试冷却时间 |
+| `autoExtract.minInputChars` | `30` | 增量文本最小字符数，不足则跳过 |
+| `autoExtract.cooldownMinutes` | `0` | 同一会话两次成功提取的最小间隔（分钟） |
+| `autoExtract.debounceSeconds` | `60` | 会话空闲防抖秒数；期间有新消息自动取消 |
+| `autoExtract.failureBackoffMinutes` | `[1, 2, 5]` | 批次失败后的递增退避（分钟） |
+| `autoExtract.verifyEnabled` | `false` | 是否开启后台二次 LLM 核验（默认单次提取） |
 | `autoExtract.maxInputChars` | `12000` | 每批对话输入的最大字符数 |
 | `autoExtract.maxAssistantChars` | `4000` | 每批中单条助手消息的字符上限 |
 | `autoExtract.maxMessages` | `40` | 单次最多读取的增量消息数 |
-| `autoExtract.maxItems` | `10` | 单次最多接受的提取条目数 |
+| `autoExtract.maxItems` | `3` | 单次最多接受的提取条目数 |
 | `autoExtract.timeoutMs` | `60000` | 单次模型调用超时 |
 
 项目身份规则：从工作目录向上查找 `.opencode-cortex-project`；找到则整个子树共用该根目录的库。否则使用 git common dir，再否则使用目录路径。

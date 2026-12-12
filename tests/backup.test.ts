@@ -13,6 +13,8 @@ const RESTORE_SCRIPT = join(import.meta.dir, "..", "scripts", "restore.ts");
 
 const TABLES = {
   project_meta: "key",
+  extraction_queue: "session_id",
+  activity: "at",
   memories: "id",
   session_state: "session_id",
   memory_history: "memory_id, version",
@@ -175,6 +177,8 @@ describe("daily backup", () => {
     try {
       await service.mutate({ action: "add", title: "加密规则", category: "domain_rule", content: "结论" });
       await service.setSessionState("s1", "m1", 10);
+      await store.enqueue({ session_id: "s1", token: "job", due: 100, retries: 1, model: null });
+      await store.recordActivity("ok", { added: 1 });
 
       const now = new Date("2026-11-17T00:00:00.000Z");
       const backupsDir = join(dir, "backups");

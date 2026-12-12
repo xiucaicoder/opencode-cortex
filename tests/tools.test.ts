@@ -32,13 +32,14 @@ describe("tool registration", () => {
         verify: async (reviews) => reviews.map((review) => ({ supported: review.content === "工具写入走同一服务" })),
         blockedPatterns: [],
         onWrite: () => {},
+        verifyMutate: true,
       });
       const toolContext = { sessionID: "s1", messageID: "assistant-message" };
       expect(added.map((tool) => tool.name)).toEqual(["memory_search", "memory_mutate"]);
 
       const mutate = added.find((tool) => tool.name === "memory_mutate")!;
       expect(String((mutate as unknown as { description: string }).description))
-        .toContain("立即调用本工具并附其原话");
+        .toContain("手动写入/更新/归档项目记忆");
       const addResult = JSON.parse(
         (
           await mutate.execute(
@@ -76,7 +77,7 @@ describe("tool registration", () => {
       const invalid = JSON.parse(
         (
           await mutate.execute(
-            { action: "add", title: "过长", category: "domain_rule", content: "字".repeat(201) },
+            { action: "add", title: "过长", category: "domain_rule", content: "字".repeat(401) },
             {}
           )
         ).content
@@ -92,6 +93,66 @@ describe("tool registration", () => {
       expect(logText).toMatch(/"hits":1/);
       expect(logText).toContain("memory tool error");
       expect(logText).toContain("unverified_evidence");
+    } finally {
+      await runtime.cleanup();
+    }
+  });
+
+  it("writes directly without LLM verify by default and supports hiding memory_mutate", async () => {
+    const runtime = createTestRuntime();
+    const added: Array<{ name: string; execute: (args: unknown, ctx: unknown) => Promise<{ content: string }> }> = [];
+    const ctx = {
+      tool: {
+        transform: async (callback: (editor: unknown) => void) => {
+          callback({
+            add: (tool: { name: string }) => added.push(tool as never),
+            get: () => undefined,
+            list: () => [],
+            namespace: () => {},
+            update: () => {},
+            remove: () => {},
+          });
+        },
+      },
+    } as unknown as Context;
+
+    let verifyCalls = 0;
+    try {
+      await registerMemoryTools(ctx, runtime.service, {
+        getMessages: async () => [{ id: "u1", type: "user", text: "记住：发版前必须先刷缓存" }],
+        verify: async () => {
+          verifyCalls++;
+          return [{ supported: true }];
+        },
+        blockedPatterns: [],
+        onWrite: () => {},
+      });
+      const mutate = added.find((tool) => tool.name === "memory_mutate")!;
+      const result = JSON.parse(
+        (
+          await mutate.execute(
+            {
+              action: "add",
+              title: "发版缓存坑",
+              category: "pitfall",
+              content: "发版前必须先刷新本地配置缓存，否则旧规则残留",
+            },
+            { sessionID: "s2", messageID: "a1" }
+          )
+        ).content
+      ) as { success: boolean; id: string };
+      expect(result.success).toBe(true);
+      expect(verifyCalls).toBe(0);
+
+      // Hide mutate when mutateEnabled=false
+      added.length = 0;
+      await registerMemoryTools(ctx, runtime.service, {
+        getMessages: async () => [],
+        blockedPatterns: [],
+        onWrite: () => {},
+        mutateEnabled: false,
+      });
+      expect(added.map((tool) => tool.name)).toEqual(["memory_search"]);
     } finally {
       await runtime.cleanup();
     }

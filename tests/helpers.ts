@@ -43,6 +43,7 @@ export class FakeEmbedder implements Embedder {
 }
 
 export interface TestRuntime {
+  store: MemoryStore;
   service: MemoryService;
   embedder: FakeEmbedder;
   config: CortexConfig;
@@ -59,6 +60,7 @@ export function createTestRuntime(
   const config: CortexConfig = {
     storagePath,
     embeddingModel: "fake-embedder",
+    embeddingOffline: false,
     embeddingDtype: "q8",
     embeddingDimensions: DIMS,
     databaseEncryptionEnabled: false,
@@ -71,20 +73,37 @@ export function createTestRuntime(
     autoCaptureDryRun: false,
     debugCapture: false,
     opencodeProvider: "opencode-go",
-    opencodeModel: "opencode-go/glm-5.3-flash",
-    opencodeVariant: "low",
+    opencodeModel: "inherit",
     injectOn: "first",
     injectMaxTitles: 150,
+    autoRecall: {
+      enabled: true,
+      maxItems: 3,
+      minScore: 0.48,
+      maxChars: 1200,
+    },
+    tentative: {
+      enabled: true,
+      ttlDays: 14,
+      scorePenalty: 0.85,
+    },
+    toolMutate: {
+      enabled: true,
+      verifyEnabled: false,
+    },
     autoExtract: {
       enabled: true,
       minNewMessages: 1,
-      minInputChars: 80,
-      cooldownMinutes: 10,
-      failureCooldownMinutes: 30,
+      minInputChars: 30,
+      cooldownMinutes: 0,
+      debounceSeconds: 60,
+      failureCooldownMinutes: 5,
+      failureBackoffMinutes: [1, 2, 5],
+      verifyEnabled: false,
       maxInputChars: 12000,
       maxAssistantChars: 4000,
       maxMessages: 40,
-      maxItems: 10,
+      maxItems: 3,
       timeoutMs: 60000,
     },
     ...overrides,
@@ -103,6 +122,7 @@ export function createTestRuntime(
   const embedder = new FakeEmbedder();
   const service = new MemoryService(config, project, store, embedder);
   return {
+    store,
     service,
     embedder,
     config,

@@ -1,6 +1,11 @@
 import type { Context } from "@opencode/plugin/promise/plugin";
-import type { MemoryService, MutateInput, MutateResult } from "./memory-service.js";
-import { MemoryError } from "./memory-service.js";
+import {
+  MAX_CONTENT_CHARS,
+  MemoryError,
+  type MemoryService,
+  type MutateInput,
+  type MutateResult,
+} from "./memory-service.js";
 import { compatibleEvidence, sessionSourceRef, type VerifyEvidence } from "./evidence.js";
 import { toExtractMessages, type RawSessionMessage } from "./extraction.js";
 import { log } from "./logger.js";
@@ -8,9 +13,11 @@ import { redactSecrets } from "./secrets.js";
 
 interface ToolWriteDeps {
   getMessages: (sessionID: string) => Promise<RawSessionMessage[]>;
-  verify: VerifyEvidence;
+  verify?: VerifyEvidence;
   blockedPatterns: string[];
   onWrite: () => void;
+  mutateEnabled?: boolean;
+  verifyMutate?: boolean;
 }
 
 const SEARCH_INPUT = {
@@ -57,7 +64,7 @@ const MUTATE_INPUT = {
     },
     content: {
       type: "string",
-      description: "只写结论和原因，最多 200 字。不要写调试过程、命令或通用技术知识。",
+      description: `只写结论和原因，最多 ${MAX_CONTENT_CHARS} 字。不要写调试过程、命令或通用技术知识。`,
     },
     related_files: {
       type: "array",
@@ -66,10 +73,10 @@ const MUTATE_INPUT = {
     },
     evidence_quote: {
       type: "string",
-      description: "当前开发者消息中明确支持本操作的连续原话。",
+      description: "当前开发者消息中支持本操作的原话（开启严格核验时必填，否则可选）。",
     },
   },
-  required: ["action", "evidence_quote"],
+  required: ["action"],
   additionalProperties: false,
 } as const;
 
@@ -125,11 +132,14 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
       },
     });
 
+    if (deps.mutateEnabled === false) return;
+    const strictVerify = deps.verifyMutate === true;
+
     editor.add({
       name: "memory_mutate",
       options: { codemode: true, pinned: true },
       description:
-        "写入项目记忆。仅在开发者明确确认了新的业务规则、架构决策、数据约束或踩坑结论后调用；AI 自己的推测、未验证方案和调试过程不要写入。开发者明确陈述新业务规则或纠正你时，立即调用本工具并附其原话。修改已有条目之前先调用 memory_search 获取 id 和 version，update/delete 必须带 id 和 version。content 最多 200 字，category 必须是四类之一；必须提供当前开发者消息中的证据。仅在证据明确替代原规则时用 update。",
+        `手动写入/更新/归档项目记忆。日常记忆由插件后台自动提取，仅在开发者显式要求“记住/更新/删除”某条规则、决策、约束或系统踩坑时调用。修改或删除已有条目之前先调用 memory_search 获取 id 和 version。content 最多 ${MAX_CONTENT_CHARS} 字，category 必须是四类之一。`,
       input: MUTATE_INPUT as unknown as never,
       execute: async (args: MutateInput & { evidence_quote?: string }, context) => {
         try {
@@ -137,8 +147,8 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
           if (action !== "add" && action !== "update" && action !== "delete") {
             throw new MemoryError("invalid_action", "未知记忆操作");
           }
-          if (typeof content === "string" && [...content.trim()].length > 200) {
-            throw new MemoryError("content_too_long", "记忆正文最多 200 字");
+          if (typeof content === "string" && [...content.trim()].length > MAX_CONTENT_CHARS) {
+            throw new MemoryError("content_too_long", `记忆正文最多 ${MAX_CONTENT_CHARS} 字`);
           }
           const messages = toExtractMessages(await deps.getMessages(context.sessionID));
           const callIndex = messages.findIndex((message) => message.id === context.messageID);
@@ -146,15 +156,22 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
             .findLast((message) => message.role === "user");
           const quote = typeof args.evidence_quote === "string" ? args.evidence_quote.trim() : "";
           const evidence = user ? redactSecrets(user.text, deps.blockedPatterns).text : "";
-          if (!user || !quote || quote.includes("[REDACTED]") || !evidence.includes(quote) ||
-              !compatibleEvidence(content ?? "", quote)) {
-            throw new MemoryError("unverified_evidence", "当前开发者消息没有可核实的证据");
+
+          if (strictVerify) {
+            if (!user || !quote || quote.includes("[REDACTED]") || !evidence.includes(quote) ||
+                !compatibleEvidence(content ?? "", quote)) {
+              throw new MemoryError("unverified_evidence", "当前开发者消息没有可核实的证据");
+            }
+          } else if (quote) {
+            if (quote.includes("[REDACTED]") || (content && !compatibleEvidence(content, quote))) {
+              throw new MemoryError("unverified_evidence", "提供的引文含脱敏占位或与正文数值/否定方向矛盾");
+            }
           }
+
           const previous = action !== "add" && id ? await service.getActive(id) : undefined;
           if (action !== "add" && (!previous || previous.version !== version)) {
             throw new MemoryError("version_conflict", "请提供当前记忆的 id 和版本");
           }
-          const neighbors = action === "add" && content ? await service.search(content, 5, true) : [];
           const redact = (value: string | undefined) => value === undefined ? undefined
             : redactSecrets(value, deps.blockedPatterns).text;
           const safeTitle = redact(title);
@@ -164,25 +181,38 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
               safeFiles?.some((file, index) => file !== related_files?.[index])) {
             throw new MemoryError("blocked_secret", "候选含敏感信息");
           }
-          const quoteStart = evidence.indexOf(quote);
-          if (quote.length > 2000) throw new MemoryError("unverified_evidence", "请提供短引文");
-          const excerpt = evidence.slice(Math.max(0, quoteStart - 5000), quoteStart + quote.length + 5000);
-          const [decision] = await deps.verify([{
-            action, title, category, content, related_files, evidence: excerpt, quote, previous, neighbors,
-          }]);
-          if (!decision?.supported) {
-            throw new MemoryError("unverified_evidence", "证据不足以支持此操作");
+
+          let comparisons: Array<{ id: string; version: number; relation: "same" | "distinct" | "conflict" }> | undefined;
+          if (strictVerify) {
+            if (!deps.verify) {
+              throw new MemoryError("internal_error", "启用严格核验但未配置核验器");
+            }
+            const neighbors = action === "add" && content ? await service.search(content, 5, true) : [];
+            const quoteStart = evidence.indexOf(quote);
+            if (quote.length > 2000) throw new MemoryError("unverified_evidence", "请提供短引文");
+            const excerpt = evidence.slice(Math.max(0, quoteStart - 5000), quoteStart + quote.length + 5000);
+            const [decision] = await deps.verify([{
+              action, title, category, content, related_files, evidence: excerpt, quote, previous, neighbors,
+            }]);
+            if (!decision?.supported) {
+              throw new MemoryError("unverified_evidence", "证据不足以支持此操作");
+            }
+            comparisons = neighbors.flatMap(({ id: neighborId, version: neighborVersion }) => {
+              const relation = decision.conflicts_with?.includes(neighborId) ? "conflict"
+                : decision.same_as?.includes(neighborId) ? "same"
+                : decision.distinct_from?.includes(neighborId) ? "distinct" : undefined;
+              return relation ? [{ id: neighborId, version: neighborVersion, relation }] : [];
+            });
           }
+
+          const sourceRef = user
+            ? sessionSourceRef(context.sessionID, user.id)
+            : sessionSourceRef(context.sessionID, context.messageID || "manual");
           const result: MutateResult = await service.mutateVerified({
             action, id, version, title, category, content, related_files,
-            source_ref: sessionSourceRef(context.sessionID, user.id),
-            evidence_at: user.created || undefined,
-            comparisons: neighbors.flatMap(({ id, version }) => {
-              const relation = decision.conflicts_with?.includes(id) ? "conflict"
-                : decision.same_as?.includes(id) ? "same"
-                : decision.distinct_from?.includes(id) ? "distinct" : undefined;
-              return relation ? [{ id, version, relation }] : [];
-            }),
+            source_ref: sourceRef,
+            evidence_at: user?.created || Date.now(),
+            ...(comparisons !== undefined ? { comparisons } : {}),
           });
           deps.onWrite();
           return { content: JSON.stringify(result) };

@@ -42,7 +42,7 @@ export class LocalEmbedder implements Embedder {
       mkdirSync(cacheDir, { recursive: true });
       const { pipeline, env } = await import("@huggingface/transformers");
       env.allowLocalModels = true;
-      env.allowRemoteModels = true;
+      env.allowRemoteModels = !this.config.embeddingOffline;
       env.cacheDir = cacheDir;
       try {
         const backends = (env as unknown as { backends: { onnx: { wasm: { numThreads: number } } } })

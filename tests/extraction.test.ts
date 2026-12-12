@@ -125,7 +125,7 @@ describe("auto extraction", () => {
     runtime.embedder.setSimilarity(`${title}\n${reworded}`, 0.97);
     try {
       await runtime.service.mutate({ action: "add", title, category: "domain_rule", content: original }, "auto");
-      const config = { ...runtime.config, autoExtract: { ...runtime.config.autoExtract, minInputChars: 1 } };
+      const config = { ...runtime.config, autoExtract: { ...runtime.config.autoExtract, minInputChars: 1, verifyEnabled: true } };
       const result = await runAutoExtraction("rewording", config, {
         service: runtime.service, verify, readPrompt: () => "PROMPT",
         generate: async () => JSON.stringify([{ ...refund, title, content: reworded, evidence_quote: reworded }]),
@@ -141,7 +141,7 @@ describe("auto extraction", () => {
 
   it("keeps distinct scopes and updates only newer evidence for the same rule", async () => {
     const runtime = createTestRuntime();
-    const config = { ...runtime.config, autoExtract: { ...runtime.config.autoExtract, minInputChars: 1 } };
+    const config = { ...runtime.config, autoExtract: { ...runtime.config.autoExtract, minInputChars: 1, verifyEnabled: true } };
     const oldText = "普通商品售后期限为180天";
     const otherText = "生鲜商品售后期限为7天";
     const newText = "普通商品售后期限为90天";
@@ -175,7 +175,7 @@ describe("auto extraction", () => {
   it("keeps unsupported semantics out and retries when the verifier is unavailable", async () => {
     const runtime = createTestRuntime();
     const config = { ...runtime.config, autoExtract: { ...runtime.config.autoExtract,
-      minInputChars: 1, failureCooldownMinutes: 0 } };
+      minInputChars: 1, failureCooldownMinutes: 0, failureBackoffMinutes: [0], verifyEnabled: true } };
     const quote = "这次补偿的原因还没查清";
     const deps = {
       service: runtime.service,
@@ -416,7 +416,7 @@ describe("auto extraction", () => {
         verify,
         readPrompt: () => "PROMPT",
         getMessages: async () => messages,
-        now: () => 1_060_000,
+        now: () => 1_030_000,
       });
       expect(second.status).toBe("skipped");
       expect(second.reason).toBe("failure_cooldown");
@@ -436,6 +436,7 @@ describe("auto extraction", () => {
           minInputChars: 10,
           cooldownMinutes: 0,
           failureCooldownMinutes: 0,
+          failureBackoffMinutes: [0],
         },
       };
       let calls = 0;
@@ -696,7 +697,7 @@ describe("auto extraction", () => {
     ["引用了输入中的脱敏标记", 1, "[REDACTED]"],
   ])("rejects unsupported evidence: %s", async (_label, evidence_index, evidence_quote) => {
     const runtime = createTestRuntime();
-    const config = { ...runtime.config, autoExtract: { ...runtime.config.autoExtract, minInputChars: 1 } };
+    const config = { ...runtime.config, autoExtract: { ...runtime.config.autoExtract, minInputChars: 1, verifyEnabled: true } };
     try {
       const outcome = await runAutoExtraction("evidence", config, {
         service: runtime.service,
@@ -728,7 +729,7 @@ describe("auto extraction", () => {
     }
     const config = {
       ...runtime.config,
-      autoExtract: { ...runtime.config.autoExtract, minInputChars: 1, failureCooldownMinutes: 0 },
+      autoExtract: { ...runtime.config.autoExtract, minInputChars: 1, failureCooldownMinutes: 0, failureBackoffMinutes: [0] },
     };
     const deps = {
       generate: async () => JSON.stringify([refund, stock]),
@@ -925,7 +926,7 @@ describe("auto extraction", () => {
     const dir = mkdtempSync(join(tmpdir(), "cortex-diag-"));
     setLogFile(join(dir, "diag.log"));
     try {
-      const config = { ...runtime.config, autoExtract: { ...runtime.config.autoExtract, minInputChars: 1 } };
+      const config = { ...runtime.config, autoExtract: { ...runtime.config.autoExtract, minInputChars: 1, verifyEnabled: true } };
       const outcome = await runAutoExtraction("diag", config, {
         service: runtime.service,
         generate: async () => JSON.stringify([

@@ -9,6 +9,7 @@ import type { MemoryConflict } from "./store.js";
 
 const USAGE = [
   "用法:",
+  "  cortex stats                                   查看最近七天的自动记忆统计",
   "  cortex list [--all | --conflicts]              查看项目记忆或待处理冲突",
   "  cortex resolve [id] [--keep | --accept <n> | --content <text> [--title <text>]]",
   "                                                 交互式或一键解决记忆冲突",
@@ -364,12 +365,34 @@ async function cmdAudit(cwd: string, args: string[]): Promise<number> {
   }
 }
 
+async function cmdStats(cwd: string): Promise<number> {
+  const { store } = createReadOnlyRuntime(cwd);
+  try {
+    const stats = await store?.activityStats();
+    if (!stats) {
+      console.log("暂无统计，请先在此项目运行新版插件。");
+      return 0;
+    }
+    console.log("最近 7 天 · 自动记忆");
+    console.log(`提取成功 ${stats.successful} 次，失败 ${stats.failed} 次，试运行 ${stats.dry} 次`);
+    console.log(`新增 ${stats.added} 条，更新 ${stats.updated} 条，跳过 ${stats.skipped} 条（含重复 ${stats.duplicates} 条）`);
+    console.log(`自动召回命中 ${stats.hits} 次，未命中 ${stats.misses} 次，错误 ${stats.recallErrors} 次`);
+    console.log(stats.mean === null ? "召回耗时暂无数据" : `召回平均 ${stats.mean} ms，P95 ${stats.p95} ms`);
+    console.log(`最后成功提取 ${stats.last ? new Date(stats.last).toLocaleString() : "七天内无记录"}`);
+    console.log(`当前待确认 ${stats.tentative} 条，排队或处理中 ${stats.pending} 个会话`);
+    return 0;
+  } finally {
+    await store?.close();
+  }
+}
+
 export async function runCli(argv: string[], cwd = process.cwd()): Promise<number> {
   const [command, ...rest] = argv;
   if (!command || command === "-h" || command === "--help" || command === "help") {
     console.log(USAGE);
     return 0;
   }
+  if (command === "stats") return rest.length ? 2 : cmdStats(cwd);
   if (command === "list") return cmdList(cwd, rest);
   if (command === "resolve") return cmdResolve(cwd, rest);
   if (command === "history") return cmdHistory(cwd, rest);

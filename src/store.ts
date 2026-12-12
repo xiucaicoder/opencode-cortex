@@ -67,6 +67,14 @@ export interface ExtractionCursor {
   offset: number;
 }
 
+export interface ExtractionJob {
+  session_id: string;
+  token: string;
+  due: number;
+  retries: number;
+  model: string | null;
+}
+
 export interface SessionState {
   last_extracted_message_id: string | null;
   last_extracted_offset: number;
@@ -119,6 +127,7 @@ export interface SearchOptions {
   includeConflicts?: boolean;
   minScore?: number;
   relatedFile?: string;
+  tentativeScorePenalty?: number;
 }
 
 const SCHEMA_VERSION = "1";
@@ -175,6 +184,8 @@ const BACKUP_TABLES = [
   "memory_conflicts",
   "memory_evidence_times",
   "memory_stats",
+  "extraction_queue",
+  "activity",
 ] as const;
 
 function splitCodeIdentifier(raw: string): string[] {
@@ -547,6 +558,15 @@ export class MemoryStore {
   /** Keep the previous state atomically for updates and archives. */
   private async ensureMemoryHistory(db: Database): Promise<void> {
     await db.exec(`
+      CREATE TABLE IF NOT EXISTS extraction_queue (
+        session_id TEXT PRIMARY KEY, token TEXT NOT NULL, due INTEGER NOT NULL,
+        retries INTEGER NOT NULL, model TEXT
+      );
+      CREATE TABLE IF NOT EXISTS activity (
+        at INTEGER NOT NULL, kind TEXT NOT NULL, added INTEGER NOT NULL, updated INTEGER NOT NULL,
+        skipped INTEGER NOT NULL, duplicates INTEGER NOT NULL, ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS activity_time ON activity(at);
       CREATE TABLE IF NOT EXISTS memory_history (
         memory_id TEXT NOT NULL,
         version INTEGER NOT NULL,
@@ -676,6 +696,64 @@ export class MemoryStore {
     await this.setMeta("project_name", info.name);
   }
 
+  async pendingJobs(): Promise<ExtractionJob[]> {
+    return (await this.query()).all("SELECT * FROM extraction_queue ORDER BY due") as Promise<ExtractionJob[]>;
+  }
+
+  async enqueue(job: ExtractionJob): Promise<void> {
+    await (await this.query()).run(
+      "INSERT OR REPLACE INTO extraction_queue(session_id, token, due, retries, model) VALUES (?, ?, ?, ?, ?)",
+      job.session_id, job.token, job.due, job.retries, job.model
+    );
+  }
+
+  async reschedule(job: ExtractionJob): Promise<boolean> {
+    const result = await (await this.query()).run(
+      "UPDATE extraction_queue SET due=?, retries=? WHERE session_id=? AND token=?",
+      job.due, job.retries, job.session_id, job.token
+    );
+    return Number(result.changes) > 0;
+  }
+
+  async removeJob(id: string, token?: string): Promise<void> {
+    const db = await this.query();
+    if (token) await db.run("DELETE FROM extraction_queue WHERE session_id=? AND token=?", id, token);
+    else await db.run("DELETE FROM extraction_queue WHERE session_id=?", id);
+  }
+
+  async recordActivity(kind: "ok" | "failed" | "hit" | "miss" | "recall_error" | "dry",
+    values: { added?: number; updated?: number; skippedItems?: number; duplicates?: number; ms?: number } = {},
+    at = Date.now()): Promise<void> {
+    const db = await this.query();
+    await db.run("INSERT INTO activity VALUES (?, ?, ?, ?, ?, ?, ?)", at, kind, values.added ?? 0,
+      values.updated ?? 0, values.skippedItems ?? 0, values.duplicates ?? 0, values.ms ?? 0);
+    await db.run("DELETE FROM activity WHERE at < ?", at - 7 * 86400000);
+  }
+
+  async activityStats(now = Date.now()) {
+    const db = await this.query();
+    const available = await db.get("SELECT name FROM sqlite_master WHERE type='table' AND name='activity'");
+    if (!available) return null;
+    const rows = await db.all("SELECT * FROM activity WHERE at >= ? ORDER BY ms", now - 7 * 86400000) as
+      Array<{kind: string; at: number; added: number; updated: number; skipped: number; duplicates: number; ms: number}>;
+    const count = (kind: string) => rows.filter(r => r.kind === kind).length;
+    const ok = rows.filter(r => r.kind === "ok");
+    const sum = (key: "added" | "updated" | "skipped" | "duplicates") => ok.reduce((n,r) => n + r[key], 0);
+    const recalls = rows.filter(r => r.kind === "hit" || r.kind === "miss");
+    const current = await db.get(`
+      SELECT (SELECT COUNT(*) FROM extraction_queue) AS pending,
+        (SELECT COUNT(*) FROM memories WHERE status='active' AND review_note='tentative') AS tentative
+    `) as {pending: number; tentative: number};
+    return {
+      ...current, successful: ok.length, failed: count("failed"), dry: count("dry"),
+      added: sum("added"), updated: sum("updated"), skipped: sum("skipped"), duplicates: sum("duplicates"),
+      last: ok.reduce((t,r) => Math.max(t, r.at), 0),
+      hits: count("hit"), misses: count("miss"), recallErrors: count("recall_error"),
+      mean: recalls.length ? Math.round(recalls.reduce((n,r) => n + r.ms, 0) / recalls.length) : null,
+      p95: recalls[Math.ceil(recalls.length * 0.95) - 1]?.ms ?? null,
+    };
+  }
+
   async getSessionState(sessionID: string): Promise<SessionState> {
     const db = await this.query();
     const row = (await db.get(
@@ -759,7 +837,7 @@ export class MemoryStore {
       `INSERT INTO memories (
         id, title, category, content, related_files, source, source_ref,
         status, review_note, version, created_at, updated_at, vector
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', NULL, 1, ?, ?, vector32(?))`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, 1, ?, ?, vector32(?))`,
       record.id,
       record.title,
       record.category,
@@ -767,6 +845,7 @@ export class MemoryStore {
       JSON.stringify(record.related_files),
       record.source,
       record.source_ref,
+      record.review_note,
       record.created_at,
       record.updated_at,
       JSON.stringify(Array.from(vector))
@@ -782,13 +861,14 @@ export class MemoryStore {
     const result = await db.run(
       `UPDATE memories
        SET title = ?, category = ?, content = ?, related_files = ?, source_ref = ?,
-           version = version + 1, updated_at = ?, vector = vector32(?)
+           review_note = ?, version = version + 1, updated_at = ?, vector = vector32(?)
        WHERE id = ? AND status = 'active' AND version = ?`,
       record.title,
       record.category,
       record.content,
       JSON.stringify(record.related_files),
       record.source_ref,
+      record.review_note,
       record.updated_at,
       JSON.stringify(Array.from(vector)),
       record.id,
@@ -806,6 +886,28 @@ export class MemoryStore {
       updatedAt,
       id,
       expectedVersion
+    );
+    return Number(result.changes);
+  }
+
+  /**
+   * Archive active tentative memories that have not been recalled (or created, if
+   * never recalled) since `cutoffTimestamp`. The BEFORE UPDATE trigger records
+   * the prior version in memory_history automatically.
+   */
+  async archiveStaleTentative(cutoffTimestamp: number, now: number): Promise<number> {
+    const db = await this.query();
+    const result = await db.run(
+      `UPDATE memories
+       SET status = 'archived', version = version + 1, updated_at = ?
+       WHERE status = 'active'
+         AND review_note = 'tentative'
+         AND COALESCE(
+           (SELECT last_recalled_at FROM memory_stats WHERE memory_id = memories.id),
+           created_at
+         ) < ?`,
+      now,
+      cutoffTimestamp
     );
     return Number(result.changes);
   }
@@ -996,6 +1098,13 @@ export class MemoryStore {
     const includeConflicts = opts.includeConflicts ?? false;
     const minScore = includeConflicts ? 0 : (opts.minScore ?? 0);
     const relatedFile = opts.relatedFile?.trim() || undefined;
+    const tentativePenalty =
+      !includeConflicts &&
+      typeof opts.tentativeScorePenalty === "number" &&
+      opts.tentativeScorePenalty > 0 &&
+      opts.tentativeScorePenalty < 1
+        ? opts.tentativeScorePenalty
+        : 1;
 
     const db = await this.connection();
     const json = JSON.stringify(Array.from(vector));
@@ -1122,7 +1231,9 @@ export class MemoryStore {
       const baseRelevance = hasKeyword
         ? doc.vectorSim * 0.65 + keywordCoverage * 0.35
         : doc.vectorSim;
-      const relevance = Math.min(1, baseRelevance + (fileMatched ? 0.25 : 0));
+      const rawRelevance = Math.min(1, baseRelevance + (fileMatched ? 0.25 : 0));
+      const penalty = doc.record.review_note === "tentative" ? tentativePenalty : 1;
+      const relevance = rawRelevance * penalty;
 
       if (minScore > 0 && relevance < minScore) continue;
       scored.push({
@@ -1148,11 +1259,12 @@ export class MemoryStore {
     const fused = scored.map((item) => {
       const vecRank = vecRankMap.get(item.record.id) ?? scored.length + 1;
       const bm25Rank = bm25RankMap.get(item.record.id);
-      const rrf =
+      const baseRrf =
         1 / (RRF_K + vecRank) +
         (bm25Rank !== undefined ? 1 / (RRF_K + bm25Rank) : 0) +
         (item.fileMatched ? 1 / 40 : 0);
-      return { ...item, rrf };
+      const penalty = item.record.review_note === "tentative" ? tentativePenalty : 1;
+      return { ...item, rrf: baseRrf * penalty };
     });
 
     fused.sort((a, b) => b.rrf - a.rrf || b.relevance - a.relevance);
@@ -1167,7 +1279,7 @@ export class MemoryStore {
     const rows = (await db.all(
       `SELECT id, category, title FROM memories
        WHERE ${AVAILABLE_MEMORY}
-       ORDER BY updated_at DESC
+       ORDER BY created_at ASC, id ASC
        LIMIT ?`,
       limit
     )) as Array<Record<string, unknown>>;

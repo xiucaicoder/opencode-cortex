@@ -18,7 +18,10 @@ export const PROJECT_MARKER = ".opencode-cortex-project";
 export interface CortexConfig {
   /** Directory holding the per-project databases, logs and model cache. */
   storagePath: string;
+  /** Local transformers.js ONNX model id or local path. */
   embeddingModel: string;
+  /** Disable remote HuggingFace fetches; load embedding weights strictly from local cache/path. */
+  embeddingOffline: boolean;
   /** transformers.js ONNX dtype. The quantized weights are the default. */
   embeddingDtype: "fp32" | "fp16" | "q8" | "int8" | "uint8" | "q4" | "q4f16" | "bnb4";
   embeddingDimensions: number;
@@ -41,9 +44,9 @@ export interface CortexConfig {
   autoCaptureDryRun: boolean;
   /** Append redacted raw model output to debug-capture.jsonl for diagnosis. */
   debugCapture: boolean;
-  /** Provider id used by automatic extraction. */
+  /** Provider id used by automatic extraction when opencodeModel has no provider prefix. */
   opencodeProvider: string;
-  /** Model ref used by automatic extraction; "inherit" follows the host default. */
+  /** Model ref used by automatic extraction; "inherit" follows the current session or host default. */
   opencodeModel: string;
   /** Reasoning variant for the extraction model (low/high/max where supported). */
   opencodeVariant?: string;
@@ -51,6 +54,24 @@ export interface CortexConfig {
   injectOn: "first" | "always";
   /** Maximum number of titles in the injected directory. */
   injectMaxTitles: number;
+  /** Automatic per-turn semantic recall appended to the current user message (preserves system prefix cache). */
+  autoRecall: {
+    enabled: boolean;
+    maxItems: number;
+    minScore: number;
+    maxChars: number;
+  };
+  /** Graduated trust for AI-summarized + briefly confirmed memories. */
+  tentative: {
+    enabled: boolean;
+    ttlDays: number;
+    scorePenalty: number;
+  };
+  /** Model-facing memory_mutate tool policy. */
+  toolMutate: {
+    enabled: boolean;
+    verifyEnabled: boolean;
+  };
   autoExtract: {
     enabled: boolean;
     /** Minimum number of new user messages before calling the extraction model. */
@@ -59,8 +80,14 @@ export interface CortexConfig {
     minInputChars: number;
     /** Per-session cooldown after a successful extraction attempt. */
     cooldownMinutes: number;
-    /** Per-session cooldown after a transient failure. */
+    /** Idle debounce delay (seconds) before running background extraction; canceled on new user prompt. */
+    debounceSeconds: number;
+    /** Legacy fixed cooldown after a transient failure; superseded by failureBackoffMinutes when set. */
     failureCooldownMinutes: number;
+    /** Stepped failure backoff schedule in minutes, indexed by consecutive failures. */
+    failureBackoffMinutes: number[];
+    /** Enable optional second-pass LLM verification after extraction. */
+    verifyEnabled: boolean;
     maxInputChars: number;
     maxAssistantChars: number;
     maxMessages: number;
@@ -72,6 +99,7 @@ export interface CortexConfig {
 const DEFAULTS: CortexConfig = {
   storagePath: DEFAULT_STORAGE_PATH,
   embeddingModel: DEFAULT_EMBEDDING_MODEL,
+  embeddingOffline: false,
   embeddingDtype: "q8",
   embeddingDimensions: DEFAULT_EMBEDDING_DIMENSIONS,
   databaseEncryptionEnabled: false,
@@ -84,20 +112,37 @@ const DEFAULTS: CortexConfig = {
   autoCaptureDryRun: false,
   debugCapture: false,
   opencodeProvider: "opencode-go",
-  opencodeModel: "opencode-go/glm-5.3-flash",
-  opencodeVariant: "low",
+  opencodeModel: "inherit",
   injectOn: "first",
   injectMaxTitles: 150,
+  autoRecall: {
+    enabled: true,
+    maxItems: 3,
+    minScore: 0.48,
+    maxChars: 1200,
+  },
+  tentative: {
+    enabled: true,
+    ttlDays: 14,
+    scorePenalty: 0.85,
+  },
+  toolMutate: {
+    enabled: true,
+    verifyEnabled: false,
+  },
   autoExtract: {
     enabled: true,
     minNewMessages: 1,
-    minInputChars: 80,
-    cooldownMinutes: 10,
-    failureCooldownMinutes: 30,
+    minInputChars: 30,
+    cooldownMinutes: 0,
+    debounceSeconds: 60,
+    failureCooldownMinutes: 5,
+    failureBackoffMinutes: [1, 2, 5],
+    verifyEnabled: false,
     maxInputChars: 12000,
     maxAssistantChars: 4000,
     maxMessages: 40,
-    maxItems: 10,
+    maxItems: 3,
     timeoutMs: 60000,
   },
 };
@@ -183,6 +228,24 @@ function positiveInteger(value: number, key: string, allowZero = false): number 
   return value;
 }
 
+function backoffArrayField(
+  raw: Record<string, unknown>,
+  key: string,
+  fallback: number[]
+): number[] {
+  const value = raw[key];
+  if (value === undefined) return [...fallback];
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new Error(`配置项 ${key} 必须是非空数字数组`);
+  }
+  return value.map((item, index) => {
+    if (typeof item !== "number" || !Number.isFinite(item) || item < 0) {
+      throw new Error(`配置项 ${key}[${index}] 必须是非负数字`);
+    }
+    return item;
+  });
+}
+
 /** Load global config, then apply the project config as overrides. */
 export function loadConfig(directory: string): CortexConfig {
   const globalRaw = existsSync(GLOBAL_CONFIG_PATH) ? readJsonc(GLOBAL_CONFIG_PATH) : {};
@@ -196,10 +259,31 @@ export function loadConfig(directory: string): CortexConfig {
   }
 
   const raw = { ...globalRaw, ...projectRaw };
-  const autoRaw = objectField(raw, "autoExtract") ?? {};
+  const mergeSection = (key: string): Record<string, unknown> => ({
+    ...(objectField(globalRaw, key) ?? {}),
+    ...(objectField(projectRaw, key) ?? {}),
+  });
+  const autoRaw = mergeSection("autoExtract");
+  const recallRaw = mergeSection("autoRecall");
+  const tentativeRaw = mergeSection("tentative");
+  const toolMutateRaw = mergeSection("toolMutate");
+  const hasExplicitFailureCooldown = autoRaw.failureCooldownMinutes !== undefined;
+  const legacyFailureCooldown = numberField(
+    autoRaw,
+    "failureCooldownMinutes",
+    DEFAULTS.autoExtract.failureCooldownMinutes
+  );
+  const failureBackoffMinutes =
+    autoRaw.failureBackoffMinutes !== undefined
+      ? backoffArrayField(autoRaw, "failureBackoffMinutes", DEFAULTS.autoExtract.failureBackoffMinutes)
+      : hasExplicitFailureCooldown
+        ? [legacyFailureCooldown]
+        : [...DEFAULTS.autoExtract.failureBackoffMinutes];
+
   const config: CortexConfig = {
     storagePath: expandHome(stringField(raw, "storagePath", DEFAULTS.storagePath)),
     embeddingModel: stringField(raw, "embeddingModel", DEFAULTS.embeddingModel),
+    embeddingOffline: booleanField(raw, "embeddingOffline", DEFAULTS.embeddingOffline),
     embeddingDtype: stringField(raw, "embeddingDtype", DEFAULTS.embeddingDtype) as CortexConfig["embeddingDtype"],
     embeddingDimensions: numberField(
       raw,
@@ -238,11 +322,28 @@ export function loadConfig(directory: string): CortexConfig {
     opencodeModel: stringField(raw, "opencodeModel", DEFAULTS.opencodeModel),
     ...(typeof raw.opencodeVariant === "string" && raw.opencodeVariant.trim()
       ? { opencodeVariant: raw.opencodeVariant.trim() }
-      : DEFAULTS.opencodeVariant
-        ? { opencodeVariant: DEFAULTS.opencodeVariant }
-        : {}),
+      : {}),
     injectOn: stringField(raw, "injectOn", DEFAULTS.injectOn) as CortexConfig["injectOn"],
     injectMaxTitles: numberField(raw, "injectMaxTitles", DEFAULTS.injectMaxTitles),
+    autoRecall: {
+      enabled: booleanField(recallRaw, "enabled", DEFAULTS.autoRecall.enabled),
+      maxItems: numberField(recallRaw, "maxItems", DEFAULTS.autoRecall.maxItems),
+      minScore: thresholdField(recallRaw, "minScore", DEFAULTS.autoRecall.minScore),
+      maxChars: numberField(recallRaw, "maxChars", DEFAULTS.autoRecall.maxChars),
+    },
+    tentative: {
+      enabled: booleanField(tentativeRaw, "enabled", DEFAULTS.tentative.enabled),
+      ttlDays: numberField(tentativeRaw, "ttlDays", DEFAULTS.tentative.ttlDays),
+      scorePenalty: thresholdField(tentativeRaw, "scorePenalty", DEFAULTS.tentative.scorePenalty),
+    },
+    toolMutate: {
+      enabled: booleanField(toolMutateRaw, "enabled", DEFAULTS.toolMutate.enabled),
+      verifyEnabled: booleanField(
+        toolMutateRaw,
+        "verifyEnabled",
+        DEFAULTS.toolMutate.verifyEnabled
+      ),
+    },
     autoExtract: {
       enabled: booleanField(autoRaw, "enabled", DEFAULTS.autoExtract.enabled),
       minNewMessages: numberField(
@@ -256,10 +357,17 @@ export function loadConfig(directory: string): CortexConfig {
         "cooldownMinutes",
         DEFAULTS.autoExtract.cooldownMinutes
       ),
-      failureCooldownMinutes: numberField(
+      debounceSeconds: numberField(
         autoRaw,
-        "failureCooldownMinutes",
-        DEFAULTS.autoExtract.failureCooldownMinutes
+        "debounceSeconds",
+        DEFAULTS.autoExtract.debounceSeconds
+      ),
+      failureCooldownMinutes: legacyFailureCooldown,
+      failureBackoffMinutes,
+      verifyEnabled: booleanField(
+        autoRaw,
+        "verifyEnabled",
+        DEFAULTS.autoExtract.verifyEnabled
       ),
       maxInputChars: numberField(autoRaw, "maxInputChars", DEFAULTS.autoExtract.maxInputChars),
       maxAssistantChars: numberField(
@@ -294,9 +402,13 @@ export function loadConfig(directory: string): CortexConfig {
     throw new Error("injectOn 必须是 first 或 always");
   }
   positiveInteger(config.injectMaxTitles, "injectMaxTitles");
+  positiveInteger(config.autoRecall.maxItems, "autoRecall.maxItems");
+  positiveInteger(config.autoRecall.maxChars, "autoRecall.maxChars");
+  positiveInteger(config.tentative.ttlDays, "tentative.ttlDays");
   positiveInteger(config.autoExtract.minNewMessages, "autoExtract.minNewMessages");
   positiveInteger(config.autoExtract.minInputChars, "autoExtract.minInputChars", true);
   positiveInteger(config.autoExtract.cooldownMinutes, "autoExtract.cooldownMinutes", true);
+  positiveInteger(config.autoExtract.debounceSeconds, "autoExtract.debounceSeconds", true);
   positiveInteger(
     config.autoExtract.failureCooldownMinutes,
     "autoExtract.failureCooldownMinutes",

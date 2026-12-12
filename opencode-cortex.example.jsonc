@@ -7,6 +7,8 @@
 
   // 本地 transformers.js ONNX 模型，768 维，CLS pooling + 归一化
   "embeddingModel": "Xenova/bge-base-zh-v1.5",
+  // 内网已提前导入本地模型时设为 true，禁止联网探测 HuggingFace
+  "embeddingOffline": false,
   "embeddingDtype": "q8",
   "embeddingDimensions": 768,
 
@@ -33,35 +35,59 @@
   "databaseEncryptionEnabled": false,
   // "databaseEncryptionKey": "64 位十六进制字符，只能放全局配置",
 
-  // 自动提取使用的固定模型；也可设为 "inherit" 跟随宿主默认模型
+  // 自动提取使用的模型；默认 "inherit" 跟随当前会话模型（兜底宿主默认模型）
   "opencodeProvider": "opencode-go",
-  "opencodeModel": "opencode-go/glm-5.3-flash",
-  // 推理档位，glm-5.3-flash 支持 low / high / max
-  "opencodeVariant": "low",
+  "opencodeModel": "inherit",
+  // 可选推理档位（仅在模型支持时配置）
+  // "opencodeVariant": "low",
 
-  // 记忆注入：first 仅会话首个请求，always 每个请求都注入
-  // 注入内容为项目概览与 active 标题目录，不包含正文
+  // 会话级 system 快照注入：first 仅首次生成并冻结（保 Prefix Cache），always 每轮重算
   "injectOn": "first",
   "injectMaxTitles": 150,
 
-  // 空闲时提取记忆。有候选时批量复核证据。
-  // 失败保留原进度，冷却后等下一次空闲事件。
+  // 每轮无感自动召回（本地 ONNX 检索 Top-K 正文，按 messageID 挂载到当轮用户消息，不改动 system）
+  "autoRecall": {
+    "enabled": true,
+    "maxItems": 3,
+    "minScore": 0.48,
+    "maxChars": 1200
+  },
+
+  // AI 归纳+短确认条目的待确认分级与自动淘汰
+  "tentative": {
+    "enabled": true,
+    // 超过 14 天未被召回自动归档
+    "ttlDays": 14,
+    // 召回打分降权系数
+    "scorePenalty": 0.85
+  },
+
+  // 主模型 memory_mutate 兜底工具策略（默认轻量直写，关闭同步二次核验）
+  "toolMutate": {
+    "enabled": true,
+    "verifyEnabled": false
+  },
+
+  // 空闲防抖后在后台单次提取高价值记忆（默认关闭二次 LLM 核验）
   "autoExtract": {
     "enabled": true,
     // 至少新增多少条用户消息才尝试提取
     "minNewMessages": 1,
     // 增量文本少于该字符数则跳过
-    "minInputChars": 80,
-    // 同一会话两次成功提取的最小间隔（分钟），0 表示不限制
-    "cooldownMinutes": 10,
-    // 瞬时失败（超时/限流/网络）后的冷却时间（分钟）
-    // 失败批次保留进度，冷却后在后续空闲事件重试
-    "failureCooldownMinutes": 30,
+    "minInputChars": 30,
+    // 同一会话两次成功提取的最小间隔（分钟），0 表示由 debounceSeconds 控制
+    "cooldownMinutes": 0,
+    // 会话空闲防抖秒数；期间有新消息会自动取消，避免与主对话抢 GPU
+    "debounceSeconds": 60,
+    // 失败后递增退避（分钟），按连续失败次数依次取 1 / 2 / 5 分钟
+    "failureBackoffMinutes": [1, 2, 5],
+    // 默认关闭二次 LLM 核验（单次提取 + 本地向量/数字护栏）
+    "verifyEnabled": false,
     "maxInputChars": 12000,
     "maxAssistantChars": 4000,
     "maxMessages": 40,
-    // 单次最多接受的条目数
-    "maxItems": 10,
+    // 单批最多接受的条目数
+    "maxItems": 3,
     // 单次模型调用超时（毫秒）
     "timeoutMs": 60000
   }

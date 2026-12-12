@@ -105,11 +105,51 @@ export function compatibleEvidence(content: string, quote: string): boolean {
   const numbers = (text: string) => text.normalize("NFKC").match(/\d+(?:\.\d+)?/g) ?? [];
   const sourceNumbers = new Set(numbers(quote));
   if (numbers(content).some((number) => !sourceNumbers.has(number))) return false;
-  const prohibited = /(?:不得|不能|不允许|禁止)([^，。；;\n]{2,20})/g;
+  const prohibited = /(?:不得|不能|不允许|禁止|不可|严禁)([^，。；;,\n]{2,20})/g;
+  const negationRe = /(?:不得|不能|不允许|禁止|不可|严禁|不|非|免|无)/;
   for (const match of quote.matchAll(prohibited)) {
-    const action = match[1]?.replace(/[。.!！]$/, "");
-    if (action && content.includes(action) && /(?:必须|应当|务必)/.test(content) &&
-        !/(?:不得|不能|不允许|禁止)/.test(content)) return false;
+    const action = match[1]?.replace(/[。.!！]$/, "").trim();
+    if (!action) continue;
+    const idx = content.indexOf(action);
+    if (idx < 0) continue;
+    const prefix = content.slice(Math.max(0, idx - 6), idx);
+    if (!negationRe.test(prefix)) return false;
   }
   return true;
+}
+
+function normalizeForMatch(text: string): string {
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\s，。、；：！？,.!?;:"'“”‘’()（）【】[\]<>《》\-_/\\`~]+/g, "");
+}
+
+function bigrams(text: string): string[] {
+  if (text.length < 2) return text ? [text] : [];
+  const result: string[] = [];
+  for (let i = 0; i < text.length - 1; i++) {
+    result.push(text.slice(i, i + 2));
+  }
+  return result;
+}
+
+/**
+ * Relaxed evidence matcher tolerant of punctuation/whitespace differences and
+ * light paraphrasing from smaller open-source models, while still rejecting
+ * fabricated or polarity-flipped quotes.
+ */
+export function looseEvidenceMatch(sourceText: string, quote: string): boolean {
+  if (!compatibleEvidence(quote, sourceText)) return false;
+  const normSource = normalizeForMatch(sourceText);
+  const normQuote = normalizeForMatch(quote);
+  if (normQuote.length < 4 || normSource.length === 0) return false;
+  if (normSource.includes(normQuote)) return true;
+  const quoteBigrams = [...new Set(bigrams(normQuote))];
+  if (quoteBigrams.length === 0) return false;
+  let hits = 0;
+  for (const gram of quoteBigrams) {
+    if (normSource.includes(gram)) hits++;
+  }
+  return hits / quoteBigrams.length >= 0.6;
 }
