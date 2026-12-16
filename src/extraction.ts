@@ -1,3 +1,4 @@
+import { procedures, reconcileProcedures, type SessionPart } from "./procedure.js";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CortexConfig } from "./config.js";
@@ -12,7 +13,8 @@ export interface RawSessionMessage {
   id: string;
   type?: string;
   text?: string;
-  content?: Array<{ type?: string; text?: string }>;
+  content?: SessionPart[];
+  error?: unknown;
   time?: { created?: number };
 }
 
@@ -595,9 +597,14 @@ export async function runAutoExtraction(
       );
       return { status: "skipped", reason: applied ? "no_user_text" : "progress_changed", hasMore: !!applied && increment.hasMore };
     }
+    const userIds = new Set(increment.messages.filter(m => m.role === "user").map(m => m.id));
+    if (increment.next.offset && increment.next.messageId) userIds.delete(increment.next.messageId);
+    const verified = config.autoExtract.verifyEnabled ? [] :
+      procedures(rawMessages, userIds, sessionID, config.blockedPatterns);
+    const short = !increment.hasMore && !hasBacklog && increment.totalChars < config.autoExtract.minInputChars;
     if (!increment.hasMore && !hasBacklog && (
       increment.userCount < config.autoExtract.minNewMessages ||
-      increment.totalChars < config.autoExtract.minInputChars
+      (!verified.length && short)
     )) {
       return { status: "skipped", reason: "too_short" };
     }
@@ -645,21 +652,23 @@ export async function runAutoExtraction(
 
     let oldMemories: MemoryHit[];
     try {
-      oldMemories = await timed("search", () => deps.service.search(increment.queryText, 5, true));
+      const query = [...verified.map(m => m.title), increment.queryText].join("\n");
+      oldMemories = await timed("search", () => deps.service.search(query, 5, true));
     } catch (error) {
       return await failBatch("retrieval", error);
     }
 
     let basePrompt: string;
     try {
-      basePrompt = deps.readPrompt();
+      basePrompt = short ? "" : deps.readPrompt();
     } catch (error) {
       return await failBatch("prompt", error);
     }
 
     let output: string;
     try {
-      output = await timed("generate", () =>
+      // A verified tool sequence on a short command requires no extra inference.
+      output = short ? "[]" : await timed("generate", () =>
         deps.generate(buildExtractionPrompt(basePrompt, oldMemories, increment.inputText))
       );
     } catch (error) {
@@ -684,8 +693,11 @@ export async function runAutoExtraction(
       return await failBatch("verify", error);
     }
     rejected = grounded.rejected;
-    const items = grounded.items;
-    const skipped = parsed.skipped + parsed.items.length - items.length;
+    const recipes = reconcileProcedures(verified, oldMemories);
+    const items = [...recipes, ...grounded.items.filter(item =>
+      !recipes.some(recipe => recipe.title === item.title || (recipe.id && recipe.id === item.id))
+    )].slice(0, config.autoExtract.maxItems);
+    const skipped = parsed.skipped + parsed.items.length + verified.length - items.length;
     try {
       if (config.autoCaptureDryRun) {
         const captured = appendDryRun(config, sessionID, items, now);

@@ -238,7 +238,7 @@ const OpenCodeCortexPlugin: Plugin = {
       };
 
     const getMessages = async (sessionID: string): Promise<RawSessionMessage[]> =>
-      (await ctx.session.context({ sessionID })) as unknown as RawSessionMessage[];
+      ctx.session.context({ sessionID });
 
     const createVerifyForSession = (sessionID?: string): VerifyEvidence => {
       const verifyText = createEvidenceVerifier(withCapture("verify", sessionID));
