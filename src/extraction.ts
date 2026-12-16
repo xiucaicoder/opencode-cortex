@@ -277,7 +277,7 @@ export function parseExtractionItems(
 export function explicitAdoption(text: string): boolean {
   const reply = text.trim();
   if (/不|没(?!错)|错了|但是|不过|再看|再查|其他原因|可能|暂缓|先别|[？?]/u.test(reply)) return false;
-  return /^(?:对|是的|没错|好|好的|可以|同意|确认|正确|ok|yes)[。！!，,、\s]*$/iu.test(reply) ||
+  return /^(?:对|是的|没错|好|好的|可以|同意|确认|正确|已验证通过|验证通过|已生效|配置成功了?|实测有效|ok|yes)[。！!，,、\s]*$/iu.test(reply) ||
     /^(?:(?:对|好的?|确认|可以|同意)[，,。\s]*)?(?:就)?(?:按(?:这个(?:方案|坑)?|此|你说的|这样)(?:做|改|定|执行|处理|实施|走|记下来|记住)|这么(?:做|改|定)|记下来|记住这条|采纳)(?:$|[，,。！!\s])/u.test(reply);
 }
 

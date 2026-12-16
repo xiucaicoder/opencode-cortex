@@ -22,7 +22,7 @@ import {
 } from "./store.js";
 export type { ConflictSummary, MemoryConflict, MemoryHistoryEntry, RecallStats };
 
-export type Actor = "tool" | "auto" | "import";
+export type Actor = "human" | "tool" | "auto" | "import";
 export interface VerifiedMutation extends MutateInput {
   source_ref: string;
   evidence_at?: number;
@@ -457,6 +457,26 @@ ${requiredString(input.content, "content")}`);
     );
   }
 
+  /** User-initiated actions in the local manager. Never trust client-supplied history. */
+  async manage(action: "confirm" | "unarchive" | "restore", id: string, version: number, revision?: number) {
+    await this.ready();
+    const current = await this.store.getById(requiredString(id, "id"));
+    if (!current || current.version !== requireVersion(version)) throw await this.versionConflict(id, version);
+    if (action === "unarchive") {
+      if (current.status !== "archived") throw new MemoryError("invalid_action", "此记忆未归档");
+      this.assertNoSecrets({ ...current, source_ref: current.source_ref ?? undefined });
+      if (!await this.store.unarchive(id, version)) throw await this.versionConflict(id, version);
+      return { id, version: version + 1 };
+    }
+    if (action === "confirm" && current.review_note !== "tentative")
+      throw new MemoryError("invalid_action", "此记忆无需确认");
+    const previous = action === "confirm" ? current : (await this.store.listHistory(id))
+      .find(row => row.version === revision && row.status === "active");
+    if (!previous) throw new MemoryError("not_found", "未找到可恢复的版本");
+    return this.update({ action: "update", id, version, title: previous.title, category: previous.category,
+      content: previous.content, related_files: previous.related_files, source_ref: previous.source_ref ?? "" }, "human");
+  }
+
   async getOverview(): Promise<string> {
     await this.ready();
     return this.store.getOverview();
@@ -848,6 +868,7 @@ ${requiredString(input.content, "content")}`);
     const changes = await this.store.update(
       {
         ...current,
+        source: actor === "human" ? "manual" : current.source,
         title,
         category,
         content,

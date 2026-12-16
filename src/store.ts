@@ -860,7 +860,7 @@ export class MemoryStore {
     const db = await this.query();
     const result = await db.run(
       `UPDATE memories
-       SET title = ?, category = ?, content = ?, related_files = ?, source_ref = ?,
+       SET title = ?, category = ?, content = ?, related_files = ?, source_ref = ?, source = ?,
            review_note = ?, version = version + 1, updated_at = ?, vector = vector32(?)
        WHERE id = ? AND status = 'active' AND version = ?`,
       record.title,
@@ -868,6 +868,7 @@ export class MemoryStore {
       record.content,
       JSON.stringify(record.related_files),
       record.source_ref,
+      record.source,
       record.review_note,
       record.updated_at,
       JSON.stringify(Array.from(vector)),
@@ -875,6 +876,13 @@ export class MemoryStore {
       expectedVersion
     );
     return Number(result.changes);
+  }
+
+  async unarchive(id: string, version: number): Promise<boolean> {
+    const result = await (await this.query()).run(
+      `UPDATE memories SET status = 'active', version = version + 1, updated_at = ?
+       WHERE id = ? AND status = 'archived' AND version = ?`, Date.now(), id, version);
+    return Number(result.changes) === 1;
   }
 
   async archive(id: string, expectedVersion: number, updatedAt: number): Promise<number> {
