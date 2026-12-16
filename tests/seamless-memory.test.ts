@@ -369,4 +369,230 @@ describe("single-pass extraction, tentative lifecycle, and stepped backoff", () 
       await runtime.cleanup();
     }
   });
+
+  it("captures oral rules expanded by the extractor and rhetorical-question corrections while rejecting hijacked quotes", async () => {
+    const runtime = createTestRuntime();
+    try {
+      runtime.embedder.set(
+        "三方退款超时禁重试\n适用范围：三方支付退款接口调用。结论：请求超时禁止自动重试，必须置为挂起状态等待异步回调通知，防止重复退款。",
+        0
+      );
+      runtime.embedder.set("结算金额必须用整数分\n所有结算金额字段必须用分（整数 bigint）存，严禁 float", 1.1);
+      const a1 = await runAutoExtraction("oral-1", runtime.config, {
+        service: runtime.service,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => [
+          {
+            id: "m1",
+            type: "user",
+            text: "注意下，退款调三方接口超时千万别自动重试，直接挂起等异步回调",
+            time: { created: 1000 },
+          },
+        ],
+        generate: async () =>
+          JSON.stringify([
+            {
+              action: "add",
+              title: "三方退款超时禁重试",
+              category: "domain_rule",
+              content:
+                "适用范围：三方支付退款接口调用。结论：请求超时禁止自动重试，必须置为挂起状态等待异步回调通知，防止重复退款。",
+              related_files: [],
+              confidence: "confirmed",
+              evidence_index: 1,
+              evidence_quote: "退款调三方接口超时千万别自动重试，直接挂起等异步回调",
+            },
+          ]),
+      });
+      expect(a1).toMatchObject({ status: "ok", added: 1 });
+
+      const hijacked = await runAutoExtraction("oral-hijack", runtime.config, {
+        service: runtime.service,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => [
+          {
+            id: "m1",
+            type: "user",
+            text: "注意下，退款调三方接口超时千万别自动重试，直接挂起等异步回调",
+            time: { created: 1500 },
+          },
+        ],
+        generate: async () =>
+          JSON.stringify([
+            {
+              action: "add",
+              title: "无关篡改",
+              category: "domain_rule",
+              content: "所有订单默认七天无理由自动全额退款",
+              related_files: [],
+              confidence: "confirmed",
+              evidence_index: 1,
+              evidence_quote: "退款调三方接口超时千万别自动重试，直接挂起等异步回调",
+            },
+          ]),
+      });
+      expect(hijacked).toMatchObject({ status: "ok", added: 0, skippedItems: 1 });
+
+      const a2 = await runAutoExtraction("rhetorical-1", runtime.config, {
+        service: runtime.service,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => [
+          {
+            id: "m1",
+            type: "user",
+            text: "怎么又用浮点数算金额了？记住：所有结算金额字段必须用分（整数 bigint）存，严禁 float！",
+            time: { created: 2000 },
+          },
+        ],
+        generate: async () =>
+          JSON.stringify([
+            {
+              action: "add",
+              title: "结算金额必须用整数分",
+              category: "data_constraint",
+              content: "所有结算金额字段必须用分（整数 bigint）存，严禁 float",
+              related_files: [],
+              confidence: "confirmed",
+              evidence_index: 1,
+              evidence_quote: "所有结算金额字段必须用分（整数 bigint）存，严禁 float",
+            },
+          ]),
+      });
+      expect(a2).toMatchObject({ status: "ok", added: 1 });
+
+      const genuineQuestion = await runAutoExtraction("genuine-q", runtime.config, {
+        service: runtime.service,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => [
+          {
+            id: "m1",
+            type: "user",
+            text: "讨论一下：是不是所有结算金额字段都要用整数分存，先别定等确认？",
+            time: { created: 2500 },
+          },
+        ],
+        generate: async () =>
+          JSON.stringify([
+            {
+              action: "add",
+              title: "结算金额猜测",
+              category: "data_constraint",
+              content: "所有结算金额字段必须用分存",
+              related_files: [],
+              confidence: "confirmed",
+              evidence_index: 1,
+              evidence_quote: "是不是所有结算金额字段都要用整数分存",
+            },
+          ]),
+      });
+      expect(genuineQuestion).toMatchObject({ status: "ok", added: 0, skippedItems: 1 });
+    } finally {
+      await runtime.cleanup();
+    }
+  });
+
+  it("adopts assistant conclusions when user proceeds with action or follow-up question, and binds turn files", async () => {
+    const runtime = createTestRuntime();
+    try {
+      runtime.embedder.set(
+        "取消订单须事务提交后发释放库存MQ\nOrderService.cancelOrder 必须在事务提交后（afterCommit）才能发释放库存的 MQ，否则事务回滚会导致库存多退。",
+        0
+      );
+      runtime.embedder.set(
+        "报表导出超5000行须走异步分片\n导出报表超过 5000 行会打满只读库连接池，必须走离线异步分片任务。",
+        1.1
+      );
+      const b1 = await runAutoExtraction("adopt-action", runtime.config, {
+        service: runtime.service,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => [
+          {
+            id: "m1",
+            type: "assistant",
+            text: "查清楚了：OrderService.cancelOrder 必须在事务提交后（afterCommit）才能发释放库存的 MQ，否则事务回滚会导致库存多退。",
+            content: [
+              {
+                type: "tool",
+                name: "edit_file",
+                state: {
+                  status: "completed",
+                  input: { filePath: "src/services/OrderService.ts" },
+                  content: [{ type: "text", text: "RAW_TOOL_SECRET_OUTPUT" }],
+                },
+              },
+              {
+                type: "text",
+                text: "查清楚了：OrderService.cancelOrder 必须在事务提交后（afterCommit）才能发释放库存的 MQ，否则事务回滚会导致库存多退。",
+              },
+            ],
+            time: { created: 3000 },
+          },
+          {
+            id: "m2",
+            type: "user",
+            text: "行，那你按这个把 cancelOrder 改了吧，顺便补个单测",
+            time: { created: 3005 },
+          },
+        ],
+        generate: async (prompt) => {
+          expect(prompt).not.toContain("RAW_TOOL_SECRET_OUTPUT");
+          return JSON.stringify([
+            {
+              action: "add",
+              title: "取消订单须事务提交后发释放库存MQ",
+              category: "pitfall",
+              content:
+                "OrderService.cancelOrder 必须在事务提交后（afterCommit）才能发释放库存的 MQ，否则事务回滚会导致库存多退。",
+              related_files: [],
+              confidence: "tentative",
+              evidence_index: 1,
+              evidence_quote:
+                "OrderService.cancelOrder 必须在事务提交后（afterCommit）才能发释放库存的 MQ，否则事务回滚会导致库存多退",
+            },
+          ]);
+        },
+      });
+      expect(b1).toMatchObject({ status: "ok", added: 1 });
+
+      const b2 = await runAutoExtraction("adopt-followup", runtime.config, {
+        service: runtime.service,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => [
+          {
+            id: "m1",
+            type: "assistant",
+            text: "定位到了：导出报表超过 5000 行会打满只读库连接池，必须走离线异步分片任务。",
+            time: { created: 4000 },
+          },
+          {
+            id: "m2",
+            type: "user",
+            text: "好的记下了，那定时任务那边也是走的离线分片吗？",
+            time: { created: 4005 },
+          },
+        ],
+        generate: async () =>
+          JSON.stringify([
+            {
+              action: "add",
+              title: "报表导出超5000行须走异步分片",
+              category: "pitfall",
+              content: "导出报表超过 5000 行会打满只读库连接池，必须走离线异步分片任务。",
+              related_files: [],
+              confidence: "tentative",
+              evidence_index: 1,
+              evidence_quote: "导出报表超过 5000 行会打满只读库连接池，必须走离线异步分片任务",
+            },
+          ]),
+      });
+      expect(b2).toMatchObject({ status: "ok", added: 1 });
+
+      const active = await runtime.service.listActive();
+      const orderEntry = active.find((item) => item.title === "取消订单须事务提交后发释放库存MQ");
+      expect(orderEntry?.tentative).toBe(true);
+      expect(orderEntry?.related_files).toEqual(["src/services/OrderService.ts"]);
+    } finally {
+      await runtime.cleanup();
+    }
+  });
 });

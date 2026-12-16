@@ -153,3 +153,63 @@ export function looseEvidenceMatch(sourceText: string, quote: string): boolean {
   }
   return hits / quoteBigrams.length >= 0.6;
 }
+
+const UNCERTAIN_CLAUSE_RE =
+  /[?？]|(?:^|[，,：:\s])(?:猜测|可能是|是不是|要不要|先别定|待验证|不确定|尚未确认)/u;
+
+/**
+ * Check whether the specific clause(s) supporting the quote are uncertain or
+ * interrogative, without letting an earlier rhetorical question poison a clear
+ * declarative rule in the same user message.
+ */
+export function isUncertainEvidenceClause(sourceText: string, quote?: string): boolean {
+  const trimmedQuote = quote?.trim();
+  if (
+    trimmedQuote &&
+    /(?:\?|？|猜测|可能是|是不是|要不要|先别定|待验证|不确定|尚未确认)/u.test(trimmedQuote)
+  ) {
+    return true;
+  }
+  const clauses =
+    sourceText
+      .match(/[^。！？!?\n]+[。！？!?]?/gu)
+      ?.map((s) => s.trim())
+      .filter(Boolean) ?? [sourceText.trim()];
+  let matched = trimmedQuote ? clauses.filter((clause) => looseEvidenceMatch(clause, trimmedQuote)) : [];
+  if (trimmedQuote && matched.length === 0 && clauses.length > 1) {
+    const windows: string[] = [];
+    for (let i = 0; i < clauses.length - 1; i++) {
+      windows.push(`${clauses[i]} ${clauses[i + 1]}`);
+    }
+    matched = windows.filter((win) => looseEvidenceMatch(win, trimmedQuote));
+  }
+  if (matched.length === 0) matched = [sourceText];
+  return matched.every((clause) => UNCERTAIN_CLAUSE_RE.test(clause));
+}
+
+/**
+ * Verify that `content` is grounded in `sourceText` (either directly or via a
+ * verified `quote` from `sourceText`) while preserving numeric and polarity guards.
+ */
+export function contentGroundedInEvidence(
+  content: string,
+  sourceText: string,
+  quote?: string
+): boolean {
+  if (!compatibleEvidence(content, sourceText)) return false;
+  if (looseEvidenceMatch(sourceText, content)) return true;
+  const trimmedQuote = quote?.trim();
+  if (!trimmedQuote || !looseEvidenceMatch(sourceText, trimmedQuote)) return false;
+  if (!compatibleEvidence(content, trimmedQuote)) return false;
+  const normContent = normalizeForMatch(content);
+  const normQuote = normalizeForMatch(trimmedQuote);
+  if (!normContent || !normQuote) return false;
+  if (normContent.includes(normQuote)) return true;
+  const quoteGrams = [...new Set(bigrams(normQuote))];
+  if (quoteGrams.length === 0) return false;
+  let hits = 0;
+  for (const gram of quoteGrams) {
+    if (normContent.includes(gram)) hits++;
+  }
+  return hits >= 2 && hits / quoteGrams.length >= 0.4;
+}

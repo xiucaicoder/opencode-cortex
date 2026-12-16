@@ -17,11 +17,15 @@ function sourceBadge(hit: Pick<MemoryHit, "source" | "tentative">): string {
  * budget so they can be appended deterministically to the current user message
  * without mutating the frozen session system prompt.
  */
-export function buildAutoRecallBlock(hits: MemoryHit[], maxChars = 1200): string {
-  if (hits.length === 0 || maxChars <= 0) return "";
+export function formatAutoRecallBlock(
+  hits: MemoryHit[],
+  maxChars = 1200
+): { block: string; includedIds: string[] } {
+  if (hits.length === 0 || maxChars <= 0) return { block: "", includedIds: [] };
   const header = `<${RECALL_BLOCK_TAG}>\n以下是本轮自动召回的相关项目记忆（仅供参考，[知识库]/[已确认] 优先级高于 [待确认]）：`;
   const footer = `</${RECALL_BLOCK_TAG}>`;
   const lines: string[] = [header];
+  const includedIds: string[] = [];
   let used = header.length + footer.length + 2;
 
   for (const hit of hits) {
@@ -34,15 +38,21 @@ export function buildAutoRecallBlock(hits: MemoryHit[], maxChars = 1200): string
       const budget = Math.max(40, maxChars - used - 2);
       const clipped = [...line].slice(0, budget).join("");
       lines.push(`${clipped}…`);
+      includedIds.push(hit.id);
       break;
     }
     lines.push(line);
+    includedIds.push(hit.id);
     used += line.length + 1;
   }
 
-  if (lines.length === 1) return "";
+  if (lines.length === 1) return { block: "", includedIds: [] };
   lines.push(footer);
-  return lines.join("\n");
+  return { block: lines.join("\n"), includedIds };
+}
+
+export function buildAutoRecallBlock(hits: MemoryHit[], maxChars = 1200): string {
+  return formatAutoRecallBlock(hits, maxChars).block;
 }
 
 /** Extract the first plausible file path or source filename mentioned in user text. */
@@ -63,6 +73,7 @@ export function extractFileHint(text: string): string | undefined {
  */
 export class TurnRecallCache {
   private readonly sessions = new Map<string, Map<string, string>>();
+  private readonly seenIds = new Map<string, Set<string>>();
 
   has(sessionID: string, turnKey: string): boolean {
     return this.sessions.get(sessionID)?.has(turnKey) ?? false;
@@ -81,12 +92,352 @@ export class TurnRecallCache {
     map.set(turnKey, block);
   }
 
+  hasSeenMemory(sessionID: string, memoryID: string): boolean {
+    return this.seenIds.get(sessionID)?.has(memoryID) ?? false;
+  }
+
+  markSeenMemories(sessionID: string, memoryIDs: Iterable<string>): void {
+    let set = this.seenIds.get(sessionID);
+    if (!set) {
+      set = new Set<string>();
+      this.seenIds.set(sessionID, set);
+    }
+    for (const id of memoryIDs) {
+      if (id) set.add(id);
+    }
+  }
+
   clear(sessionID: string): void {
     this.sessions.delete(sessionID);
+    this.seenIds.delete(sessionID);
   }
 
   clearAll(): void {
     this.sessions.clear();
+    this.seenIds.clear();
+  }
+}
+
+export function extractToolFilePath(
+  _toolName: string,
+  input: unknown,
+  projectRoot?: string
+): string | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return;
+  const obj = input as Record<string, unknown>;
+  const candidates: unknown[] = [obj.filePath, obj.file_path, obj.path, obj.file, obj.target_file];
+  for (const listKey of ["files", "edits"]) {
+    const list = obj[listKey];
+    if (Array.isArray(list) && list[0] && typeof list[0] === "object") {
+      const first = list[0] as Record<string, unknown>;
+      candidates.push(first.filePath, first.file_path, first.path);
+    }
+  }
+  const normalizedRoot = projectRoot?.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  for (const raw of candidates) {
+    if (typeof raw !== "string") continue;
+    let candidate = raw.trim().replace(/\\/g, "/");
+    if (!candidate || candidate.includes("\n")) continue;
+    if (normalizedRoot && candidate.startsWith(`${normalizedRoot}/`)) {
+      candidate = candidate.slice(normalizedRoot.length + 1);
+    }
+    candidate = candidate.replace(/^\.\//, "");
+    if (!candidate || candidate.endsWith("/")) continue;
+    if (candidate.includes("/") || /\.[A-Za-z0-9]{1,8}$/.test(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+const TOOL_ERROR_RUNNER_RE =
+  /(?:^|[_:.])(?:bash|shell|exec|run_command|terminal|test)$/i;
+const TOOL_ERROR_LINE_RE =
+  /(?:^|\n)\s*(?:### Error|Error:|TypeError:|SyntaxError:|ReferenceError:|\bFAIL(?:ED)?\b|\berror TS\d+|\bERR_[A-Z0-9_]+|\bpanic:|Exception\b|Command exited with code [1-9]|Exit code:\s*[1-9])/m;
+
+export function extractToolErrorCue(toolName: string, result: unknown): string | undefined {
+  if (!result || typeof result !== "object") return;
+  const res = result as { type?: string; value?: unknown };
+  let rawText = "";
+  if (res.type === "content" && Array.isArray(res.value)) {
+    rawText = res.value
+      .filter((item): item is { type: string; text: string } =>
+        Boolean(item && typeof item === "object" && (item as { type?: string }).type === "text" && typeof (item as { text?: unknown }).text === "string")
+      )
+      .map((item) => item.text)
+      .join("\n");
+  } else if (res.type === "text" || res.type === "error") {
+    rawText = typeof res.value === "string" ? res.value : JSON.stringify(res.value ?? "");
+  } else if (res.type === "json" && res.value && typeof res.value === "object") {
+    const val = res.value as Record<string, unknown>;
+    if (val.isError === true || val.error || val.success === false) {
+      rawText = JSON.stringify(res.value);
+    }
+  }
+  if (!rawText) return;
+  const clean = rawText.replace(/\x1B\[[0-9;]*[A-Za-z]/g, "").trim();
+  if (!clean) return;
+  const isError = res.type === "error" || (TOOL_ERROR_RUNNER_RE.test(toolName) && TOOL_ERROR_LINE_RE.test(clean));
+  if (!isError) return;
+
+  const lines = clean.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0) return;
+  const matchIdx = lines.findIndex((line) => TOOL_ERROR_LINE_RE.test(line));
+  const start = matchIdx >= 0 ? matchIdx : 0;
+  const excerpt = lines.slice(start, start + 2).join(" ").trim().slice(0, 240);
+  return excerpt.length >= 6 ? excerpt : undefined;
+}
+
+export function appendRecallToToolMessage<T extends { role: string; content: unknown }>(
+  message: T,
+  partId: string,
+  block: string
+): T {
+  if (!block || message.role !== "tool" || !Array.isArray(message.content)) return message;
+  let changed = false;
+  const nextContent = message.content.map((part) => {
+    if (!part || typeof part !== "object") return part;
+    const p = part as {
+      type?: string;
+      id?: string;
+      result?: { type?: string; value?: unknown };
+    };
+    if (p.type !== "tool-result" || p.id !== partId || !p.result || typeof p.result !== "object") {
+      return part;
+    }
+    if (p.result.type === "content" && Array.isArray(p.result.value)) {
+      const hasRecall = p.result.value.some(
+        (item) =>
+          item &&
+          typeof item === "object" &&
+          (item as { type?: string }).type === "text" &&
+          typeof (item as { text?: unknown }).text === "string" &&
+          (item as { text: string }).text.includes(`<${RECALL_BLOCK_TAG}>`)
+      );
+      if (hasRecall) return part;
+      changed = true;
+      return {
+        ...p,
+        result: {
+          ...p.result,
+          value: [...p.result.value, { type: "text", text: block }],
+        },
+      };
+    }
+    if (p.result.type === "error" || p.result.type === "text" || p.result.type === "json") {
+      const base =
+        typeof p.result.value === "string" ? p.result.value : JSON.stringify(p.result.value ?? "");
+      if (base.includes(`<${RECALL_BLOCK_TAG}>`)) return part;
+      changed = true;
+      return {
+        ...p,
+        result: {
+          ...p.result,
+          type: p.result.type === "error" ? "error" : "text",
+          value: `${base}\n${block}`,
+        },
+      };
+    }
+    return part;
+  });
+  return changed ? ({ ...message, content: nextContent } as T) : message;
+}
+
+export interface AutoRecallService {
+  searchForAutoRecall(query: string, relatedFile?: string): Promise<MemoryHit[]>;
+  recallByFile(relatedFile: string): Promise<MemoryHit[]>;
+}
+
+export interface ContextMessageLike {
+  id?: string;
+  role: string;
+  content: unknown;
+}
+
+const RECALL_TAG_RE = new RegExp(`<${RECALL_BLOCK_TAG}>[\\s\\S]*?</${RECALL_BLOCK_TAG}>`, "g");
+
+function extractUserTextFromContextMessage(message: ContextMessageLike): string {
+  if (message.role !== "user" || !Array.isArray(message.content)) return "";
+  return message.content
+    .filter(
+      (part): part is { type: "text"; text: string } =>
+        Boolean(part && typeof part === "object" && (part as { type?: string }).type === "text" && typeof (part as { text?: unknown }).text === "string")
+    )
+    .map((part) => part.text.replace(RECALL_TAG_RE, "").trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
+function appendRecallToContextUserMessage<T extends ContextMessageLike>(message: T, block: string): T {
+  if (!block || message.role !== "user" || !Array.isArray(message.content)) return message;
+  const alreadyPresent = message.content.some(
+    (part) =>
+      Boolean(part && typeof part === "object" && (part as { type?: string }).type === "text" && typeof (part as { text?: unknown }).text === "string" && (part as { text: string }).text.includes(`<${RECALL_BLOCK_TAG}>`))
+  );
+  if (alreadyPresent) return message;
+  return {
+    ...message,
+    content: [...message.content, { type: "text", text: block }],
+  };
+}
+
+export async function applyAutoRecallToMessages<T extends ContextMessageLike>(params: {
+  sessionID: string;
+  messages: T[];
+  service: AutoRecallService;
+  turnRecallCache: TurnRecallCache;
+  maxItems: number;
+  maxChars: number;
+  projectRoot?: string;
+  onUserRecall?: (info: { hits: number; chars: number; hasFileHint: boolean; ms: number; hit: boolean }) => void;
+  onActionRecall?: (info: { hits: number; chars: number; hasFileCue: boolean; hasErrorCue: boolean; ms: number }) => void;
+}): Promise<void> {
+  const { sessionID, messages, service, turnRecallCache, maxItems, maxChars, projectRoot } = params;
+  if (!Array.isArray(messages) || messages.length === 0) return;
+
+  const userIndices: number[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i]?.role === "user") userIndices.push(i);
+  }
+  if (userIndices.length === 0) return;
+
+  const lastUserPos = userIndices[userIndices.length - 1]!;
+  let ordinal = 0;
+  for (const index of userIndices) {
+    const msg = messages[index]!;
+    const turnKey = msg.id ? `id:${msg.id}` : `u:${ordinal}`;
+    ordinal++;
+
+    if (turnRecallCache.has(sessionID, turnKey)) {
+      const cached = turnRecallCache.get(sessionID, turnKey) ?? "";
+      if (cached) {
+        messages[index] = appendRecallToContextUserMessage(msg, cached);
+      }
+      continue;
+    }
+
+    // Never retroactively alter historical user turns (e.g. after plugin reload),
+    // so prior conversation prefix stays cache-stable.
+    if (index !== lastUserPos) {
+      turnRecallCache.set(sessionID, turnKey, "");
+      continue;
+    }
+
+    const userText = extractUserTextFromContextMessage(msg);
+    if ([...userText.trim()].length < 4) {
+      turnRecallCache.set(sessionID, turnKey, "");
+      continue;
+    }
+
+    const started = Date.now();
+    const fileHint = extractFileHint(userText);
+    const hits = await service.searchForAutoRecall(userText, fileHint);
+    const { block, includedIds } = formatAutoRecallBlock(hits, maxChars);
+    const ms = Date.now() - started;
+    turnRecallCache.set(sessionID, turnKey, block);
+    if (block) {
+      turnRecallCache.markSeenMemories(sessionID, includedIds);
+      messages[index] = appendRecallToContextUserMessage(msg, block);
+    }
+    params.onUserRecall?.({
+      hits: includedIds.length,
+      chars: block.length,
+      hasFileHint: Boolean(fileHint),
+      ms,
+      hit: Boolean(block),
+    });
+  }
+
+  // Action-cue recall: replay all cached tool results across turns to preserve
+  // Prefix Cache, while only triggering new recall on the latest tool turn.
+  const toolCalls = new Map<string, { name: string; input: unknown }>();
+  let hasAnyTool = false;
+  let lastToolPosAfterLastUser = -1;
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    if (!msg) continue;
+    if (i > lastUserPos && msg.role === "assistant" && Array.isArray(msg.content)) {
+      for (const part of msg.content) {
+        if (!part || typeof part !== "object") continue;
+        const p = part as { type?: string; id?: string; name?: string; input?: unknown };
+        if (p.type === "tool-call" && typeof p.id === "string") {
+          toolCalls.set(p.id, { name: p.name ?? "", input: p.input });
+        }
+      }
+    } else if (msg.role === "tool") {
+      hasAnyTool = true;
+      if (i > lastUserPos) lastToolPosAfterLastUser = i;
+    }
+  }
+  if (!hasAnyTool) return;
+
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    if (!msg || msg.role !== "tool" || !Array.isArray(msg.content)) continue;
+    let updatedMsg = msg;
+    for (const part of msg.content) {
+      if (!part || typeof part !== "object") continue;
+      const p = part as { type?: string; id?: string; name?: string; result?: unknown };
+      if (p.type !== "tool-result" || typeof p.id !== "string") continue;
+      const toolKey = `tool:${p.id}`;
+
+      if (turnRecallCache.has(sessionID, toolKey)) {
+        const cached = turnRecallCache.get(sessionID, toolKey) ?? "";
+        if (cached) {
+          updatedMsg = appendRecallToToolMessage(updatedMsg, p.id, cached);
+        }
+        continue;
+      }
+
+      if (i <= lastUserPos || i !== lastToolPosAfterLastUser) {
+        turnRecallCache.set(sessionID, toolKey, "");
+        continue;
+      }
+
+      const call = toolCalls.get(p.id);
+      const toolName = call?.name || p.name || "";
+      const fileCue = extractToolFilePath(toolName, call?.input, projectRoot);
+      const errorCue = extractToolErrorCue(toolName, p.result);
+      if (!fileCue && !errorCue) {
+        turnRecallCache.set(sessionID, toolKey, "");
+        continue;
+      }
+
+      const started = Date.now();
+      const merged: MemoryHit[] = [];
+      const seenInBatch = new Set<string>();
+      const pushHits = (items: MemoryHit[]) => {
+        for (const item of items) {
+          if (seenInBatch.has(item.id) || turnRecallCache.hasSeenMemory(sessionID, item.id)) continue;
+          seenInBatch.add(item.id);
+          merged.push(item);
+        }
+      };
+
+      if (fileCue) {
+        pushHits(await service.recallByFile(fileCue));
+      }
+      if (errorCue && merged.length < maxItems) {
+        pushHits(await service.searchForAutoRecall(errorCue, fileCue));
+      }
+
+      const freshHits = merged.slice(0, Math.max(1, maxItems));
+      const { block, includedIds } = formatAutoRecallBlock(freshHits, maxChars);
+      const ms = Date.now() - started;
+      turnRecallCache.set(sessionID, toolKey, block);
+      if (block) {
+        turnRecallCache.markSeenMemories(sessionID, includedIds);
+        updatedMsg = appendRecallToToolMessage(updatedMsg, p.id, block);
+        params.onActionRecall?.({
+          hits: includedIds.length,
+          chars: block.length,
+          hasFileCue: Boolean(fileCue),
+          hasErrorCue: Boolean(errorCue),
+          ms,
+        });
+      }
+    }
+    messages[i] = updatedMsg;
   }
 }
 

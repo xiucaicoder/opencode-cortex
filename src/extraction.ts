@@ -3,7 +3,15 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CortexConfig } from "./config.js";
 import { MAX_CONTENT_CHARS, type AutoMutation, type MemoryHit, type MemoryService } from "./memory-service.js";
-import { compatibleEvidence, looseEvidenceMatch, sessionSourceRef, type EvidenceReview, type VerifyEvidence } from "./evidence.js";
+import {
+  compatibleEvidence,
+  contentGroundedInEvidence,
+  isUncertainEvidenceClause,
+  looseEvidenceMatch,
+  sessionSourceRef,
+  type EvidenceReview,
+  type VerifyEvidence,
+} from "./evidence.js";
 import { parseModelArray } from "./model-json.js";
 import { log } from "./logger.js";
 import { redactSecrets } from "./secrets.js";
@@ -276,11 +284,34 @@ export function parseExtractionItems(
   return { items, skipped };
 }
 
+const ADOPTION_VETO_RE =
+  /不对|错了|不是(?:这个|这样|原因)|没确认|未确认|不确定|尚未确认|待确认|待验证|但是|不过|再看|再查|其他原因|可能|暂缓|先别|别改|不要/u;
+const STANDALONE_AFFIRM_RE =
+  /^(?:对|是的|没错|好|好的|行|可以|同意|确认|正确|没问题|已验证通过|验证通过|已生效|配置成功了?|实测有效|ok|yes|lgtm)[。！!，,、\s]*$/iu;
+const ACTION_ADOPTION_CLAUSE_RE =
+  /^(?:(?:对|是的|没错|好|好的|行|可以|同意|确认|没问题|嗯)[，,、。\s]*)?(?:(?:那|那就|那你|你|请|麻烦|直接|先)?(?:就)?(?:按|照)(?:这个(?:方案|结论|规则|思路|原因|坑)?|此|你说的|上面说的|这样)(?:[^，,。？?!！\n]{0,28}?)(?:做|改|修|定|执行|处理|实施|实现|调整|落地|走|记下(?:来|了)?|记住)|(?:就)?这么(?:做|改|修|定)|(?:好的?|对|行|可以)?[，,、\s]*(?:(?:把这个|这个(?:坑|规则|结论)?)?(?:记下(?:来|了)?|记住(?:这条)?|记一下)|采纳))[吧呢哈呀了]{0,2}$/u;
+
 export function explicitAdoption(text: string): boolean {
   const reply = text.trim();
-  if (/不|没(?!错)|错了|但是|不过|再看|再查|其他原因|可能|暂缓|先别|[？?]/u.test(reply)) return false;
-  return /^(?:对|是的|没错|好|好的|可以|同意|确认|正确|已验证通过|验证通过|已生效|配置成功了?|实测有效|ok|yes)[。！!，,、\s]*$/iu.test(reply) ||
-    /^(?:(?:对|好的?|确认|可以|同意)[，,。\s]*)?(?:就)?(?:按(?:这个(?:方案|坑)?|此|你说的|这样)(?:做|改|定|执行|处理|实施|走|记下来|记住)|这么(?:做|改|定)|记下来|记住这条|采纳)(?:$|[，,。！!\s])/u.test(reply);
+  if (!reply || ADOPTION_VETO_RE.test(reply)) return false;
+  if (!/[?？]/u.test(reply) && STANDALONE_AFFIRM_RE.test(reply)) return true;
+  const firstSentence = reply.split(/[。！!；;\n]/u)[0]?.trim() ?? "";
+  if (!firstSentence) return false;
+  const clauses = firstSentence
+    .split(/[，,]/u)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const candidates = [clauses[0] ?? "", clauses.slice(0, 2).join("，"), firstSentence];
+  for (const cand of candidates) {
+    if (!cand) continue;
+    if (/[?？]|不|没(?!错|问题)/u.test(cand)) continue;
+    if (ACTION_ADOPTION_CLAUSE_RE.test(cand)) return true;
+  }
+  return false;
+}
+
+export function isBareAdoptionReply(text: string): boolean {
+  return explicitAdoption(text) && !text.includes("：") && !text.includes(":");
 }
 
 function locateEvidenceMessage(
@@ -315,13 +346,75 @@ function safeErrorSummary(error: unknown, blockedPatterns: string[]): string | u
   return redactSecrets(raw, blockedPatterns).text.replace(/\s+/g, " ").trim().slice(0, 200) || undefined;
 }
 
+function normalizeTurnFilePath(raw: unknown, projectRoot: string, patterns: string[]): string | undefined {
+  if (typeof raw !== "string") return;
+  let path = raw.trim().replace(/\\/g, "/");
+  if (!path || path.includes("\n")) return;
+  const root = projectRoot.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (root && path.startsWith(`${root}/`)) {
+    path = path.slice(root.length + 1);
+  } else if (path.startsWith("/") || /^[A-Za-z]:\//.test(path)) {
+    return;
+  }
+  path = path.replace(/^\.\//, "");
+  if (!path || path.includes("..") || path.startsWith(".git/") || /(?:^|\/)\.env(?:\.|$)/i.test(path)) {
+    return;
+  }
+  if (!(path.includes("/") || /\.[A-Za-z0-9]{1,8}$/.test(path)) || path.endsWith("/")) return;
+  if (redactSecrets(path, patterns).hits > 0) return;
+  return path;
+}
+
+function collectTurnFiles(
+  rawMessages: RawSessionMessage[],
+  projectRoot: string,
+  blockedPatterns: string[]
+): Map<string, string[]> {
+  const byMessageId = new Map<string, string[]>();
+  let turnIds: string[] = [];
+  let turnFiles: string[] = [];
+
+  const flush = () => {
+    if (turnIds.length === 0 || turnFiles.length === 0) return;
+    const files = turnFiles.slice(0, 3);
+    for (const id of turnIds) {
+      byMessageId.set(id, files);
+    }
+  };
+
+  for (const msg of rawMessages) {
+    if (msg.type === "user" || msg.type === "compaction" || msg.type === "synthetic") {
+      flush();
+      turnIds = msg.type === "user" && msg.id ? [msg.id] : [];
+      turnFiles = [];
+      continue;
+    }
+    if (msg.type === "assistant") {
+      if (msg.id) turnIds.push(msg.id);
+      for (const part of msg.content ?? []) {
+        if (part.type !== "tool" || !part.state?.input || typeof part.state.input !== "object") continue;
+        const input = part.state.input as Record<string, unknown>;
+        for (const key of ["filePath", "file_path", "path", "file", "target_file"]) {
+          const normalized = normalizeTurnFilePath(input[key], projectRoot, blockedPatterns);
+          if (normalized && !turnFiles.includes(normalized)) {
+            turnFiles.push(normalized);
+          }
+        }
+      }
+    }
+  }
+  flush();
+  return byMessageId;
+}
+
 async function groundItems(
   items: ExtractItem[],
   messages: ExtractMessage[],
   oldMemories: MemoryHit[],
   sessionID: string,
   config: CortexConfig,
-  verify?: VerifyEvidence
+  verify?: VerifyEvidence,
+  turnFiles?: ReadonlyMap<string, string[]>
 ): Promise<{ items: AutoMutation[]; rejected: Record<string, number> }> {
   const existing = new Map(oldMemories.map((item) => [item.id, item]));
   const rejected: Record<string, number> = {};
@@ -413,9 +506,12 @@ async function groundItems(
       continue;
     }
 
-    if (evidence.role === "user" && (explicitAdoption(evidence.text) ||
-        /[?？]|猜测|可能是|是不是|待验证/u.test(evidence.text) ||
-        !looseEvidenceMatch(evidence.text, item.content))) {
+    if (
+      evidence.role === "user" &&
+      (isBareAdoptionReply(evidence.text) ||
+        isUncertainEvidenceClause(evidence.text, evidence_quote || item.content) ||
+        !contentGroundedInEvidence(item.content, evidence.text, evidence_quote))
+    ) {
       reject("uncertain_user");
       continue;
     }
@@ -432,16 +528,24 @@ async function groundItems(
         reject("not_adopted");
         continue;
       }
-      if (!looseEvidenceMatch(evidence.text, item.content) ||
-          (evidence_quote && !looseEvidenceMatch(evidence.text, evidence_quote))) {
+      if (
+        !compatibleEvidence(item.content, evidence.text) ||
+        !contentGroundedInEvidence(item.content, evidence.text, evidence_quote)
+      ) {
         reject("evidence_incompatible");
         continue;
       }
     }
 
+    const relatedFiles =
+      !strictVerify && item.related_files.length === 0
+        ? (turnFiles?.get(evidence.id) ?? [])
+        : item.related_files;
+
     candidates.push({
       item: {
         ...item,
+        related_files: relatedFiles,
         version: previous?.version,
         source_ref: sessionSourceRef(sessionID, evidence.id),
         evidence_at: evidence.created || undefined,
@@ -452,7 +556,7 @@ async function groundItems(
         title: item.title,
         category: item.category,
         content: item.content,
-        related_files: item.related_files,
+        related_files: relatedFiles,
         quote: evidence_quote || item.content,
         evidence: evidence.text,
         previous,
@@ -684,10 +788,11 @@ export async function runAutoExtraction(
       return await failBatch("parse", error);
     }
 
+    const turnFiles = collectTurnFiles(rawMessages, deps.service.projectRoot, config.blockedPatterns);
     let grounded: { items: AutoMutation[]; rejected: Record<string, number> };
     try {
       grounded = await timed("verify", () =>
-        groundItems(parsed.items, increment.messages, oldMemories, sessionID, config, deps.verify)
+        groundItems(parsed.items, increment.messages, oldMemories, sessionID, config, deps.verify, turnFiles)
       );
     } catch (error) {
       return await failBatch("verify", error);

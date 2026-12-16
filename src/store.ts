@@ -1314,6 +1314,52 @@ export class MemoryStore {
     }));
   }
 
+  /** Fast exact/suffix-aware file lookup for action-cue recall without embedding overhead. */
+  async findByRelatedFile(
+    relatedFile: string,
+    limit: number,
+    tentativeScorePenalty = 1
+  ): Promise<MemorySearchHit[]> {
+    const trimmed = relatedFile.trim();
+    if (!trimmed || limit <= 0) return [];
+    const db = await this.connection();
+    const normalizedTarget = normalizeFilePath(trimmed);
+    const base = normalizedTarget.split("/").pop() ?? normalizedTarget;
+    const stem = base.replace(/\.[^.]+$/, "");
+    const filePattern = `%${escapeLike(stem.length >= 3 ? stem : base)}%`;
+    const candidateLimit = Math.max(limit * 6, 30);
+    const rows = (await db.all(
+      `SELECT * FROM memories
+       WHERE ${AVAILABLE_MEMORY} AND related_files != '[]' AND lower(related_files) LIKE ? ESCAPE '\\'
+       ORDER BY updated_at DESC
+       LIMIT ?`,
+      filePattern,
+      candidateLimit
+    )) as Array<Record<string, unknown>>;
+
+    const penalty =
+      typeof tentativeScorePenalty === "number" && tentativeScorePenalty > 0 && tentativeScorePenalty < 1
+        ? tentativeScorePenalty
+        : 1;
+
+    const hits: MemorySearchHit[] = [];
+    for (const row of rows) {
+      const record = rowToRecord(row);
+      if (!filePathMatches(record.related_files, trimmed)) continue;
+      const similarity = record.review_note === "tentative" ? penalty : 1;
+      hits.push({ ...record, similarity });
+    }
+
+    hits.sort((a, b) => {
+      if (b.similarity !== a.similarity) return b.similarity - a.similarity;
+      const aProtected = a.source !== "auto" ? 1 : 0;
+      const bProtected = b.source !== "auto" ? 1 : 0;
+      if (bProtected !== aProtected) return bProtected - aProtected;
+      return b.updated_at - a.updated_at;
+    });
+    return hits.slice(0, limit);
+  }
+
   async listActiveTitles(limit: number): Promise<Array<Pick<MemoryRecord, "id" | "category" | "title">>> {
     const db = await this.connection();
     const rows = (await db.all(

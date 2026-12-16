@@ -194,6 +194,10 @@ export class MemoryService {
     private readonly embedder: Embedder
   ) {}
 
+  get projectRoot(): string {
+    return this.project.root;
+  }
+
   async ready(): Promise<void> {
     if (!this.readyPromise) {
       this.readyPromise = (async () => {
@@ -271,6 +275,20 @@ export class MemoryService {
       relatedFile,
       tentativeScorePenalty: this.config.tentative.enabled ? this.config.tentative.scorePenalty : 1,
     });
+    if (hits.length > 0) {
+      await this.store.recordRecalls(hits.map((hit) => hit.id)).catch(() => {});
+    }
+    return hits.map(toHit);
+  }
+
+  /** Fast file-path recall used when an agent touches a project file. */
+  async recallByFile(relatedFile: string): Promise<MemoryHit[]> {
+    await this.ready();
+    const trimmed = relatedFile.trim();
+    if (!trimmed) return [];
+    const safeLimit = Math.max(1, Math.min(20, Math.trunc(this.config.autoRecall.maxItems || 3)));
+    const penalty = this.config.tentative.enabled ? this.config.tentative.scorePenalty : 1;
+    const hits = await this.store.findByRelatedFile(trimmed, safeLimit, penalty);
     if (hits.length > 0) {
       await this.store.recordRecalls(hits.map((hit) => hit.id)).catch(() => {});
     }

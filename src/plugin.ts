@@ -7,11 +7,9 @@ import type { Context, Plugin } from "@opencode/plugin/promise/plugin";
 import type { Message } from "@opencode/ai/effect";
 import { log } from "./logger.js";
 import {
-  buildAutoRecallBlock,
+  applyAutoRecallToMessages,
   buildInjectionText,
-  extractFileHint,
   InjectionCache,
-  RECALL_BLOCK_TAG,
   TurnRecallCache,
 } from "./inject.js";
 import { runAutoExtraction, type RawSessionMessage } from "./extraction.js";
@@ -55,29 +53,6 @@ function readExtractionPrompt(): string {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-const RECALL_TAG_RE = new RegExp(`<${RECALL_BLOCK_TAG}>[\\s\\S]*?</${RECALL_BLOCK_TAG}>`, "g");
-
-function extractUserMessageText(message: Message): string {
-  if (message.role !== "user" || !Array.isArray(message.content)) return "";
-  return message.content
-    .filter((part): part is Extract<(typeof message.content)[number], { type: "text" }> => part.type === "text")
-    .map((part) => part.text.replace(RECALL_TAG_RE, "").trim())
-    .filter(Boolean)
-    .join("\n");
-}
-
-function appendRecallToUserMessage(message: Message, block: string): Message {
-  if (!block || message.role !== "user" || !Array.isArray(message.content)) return message;
-  const alreadyPresent = message.content.some(
-    (part) => part.type === "text" && part.text.includes(`<${RECALL_BLOCK_TAG}>`)
-  );
-  if (alreadyPresent) return message;
-  return {
-    ...message,
-    content: [...message.content, { type: "text", text: block }],
-  } as Message;
 }
 
 const OpenCodeCortexPlugin: Plugin = {
@@ -157,57 +132,38 @@ const OpenCodeCortexPlugin: Plugin = {
       }
 
       try {
-        const userIndices: number[] = [];
-        for (let i = 0; i < event.messages.length; i++) {
-          if (event.messages[i]?.role === "user") userIndices.push(i);
-        }
-        if (userIndices.length === 0) return;
-
-        const lastUserPos = userIndices[userIndices.length - 1]!;
-        let ordinal = 0;
-        for (const index of userIndices) {
-          const msg = event.messages[index]!;
-          const turnKey = msg.id ? `id:${msg.id}` : `u:${ordinal}`;
-          ordinal++;
-
-          if (turnRecallCache.has(event.sessionID, turnKey)) {
-            const cached = turnRecallCache.get(event.sessionID, turnKey) ?? "";
-            if (cached) {
-              event.messages[index] = appendRecallToUserMessage(msg, cached);
+        await applyAutoRecallToMessages({
+          sessionID: event.sessionID,
+          messages: event.messages,
+          service,
+          turnRecallCache,
+          maxItems: config.autoRecall.maxItems,
+          maxChars: config.autoRecall.maxChars,
+          projectRoot: service.projectRoot,
+          onUserRecall: ({ hits, chars, hasFileHint, ms, hit }) => {
+            recordRecall(hit ? "hit" : "miss", ms);
+            if (hit) {
+              log("memory auto recall", {
+                session_id: event.sessionID,
+                hits,
+                chars,
+                has_file_hint: hasFileHint,
+                ms,
+              });
             }
-            continue;
-          }
-
-          // Never retroactively alter historical user turns (e.g. after plugin reload),
-          // so prior conversation prefix stays cache-stable.
-          if (index !== lastUserPos) {
-            turnRecallCache.set(event.sessionID, turnKey, "");
-            continue;
-          }
-
-          const userText = extractUserMessageText(msg);
-          if ([...userText.trim()].length < 4) {
-            turnRecallCache.set(event.sessionID, turnKey, "");
-            continue;
-          }
-
-          const started = Date.now();
-          const fileHint = extractFileHint(userText);
-          const hits = await service.searchForAutoRecall(userText, fileHint);
-          const block = buildAutoRecallBlock(hits, config.autoRecall.maxChars);
-          recordRecall(block ? "hit" : "miss", Date.now() - started);
-          turnRecallCache.set(event.sessionID, turnKey, block);
-          if (block) {
-            event.messages[index] = appendRecallToUserMessage(msg, block);
-            log("memory auto recall", {
+          },
+          onActionRecall: ({ hits, chars, hasFileCue, hasErrorCue, ms }) => {
+            recordRecall("hit", ms);
+            log("memory action recall", {
               session_id: event.sessionID,
-              hits: hits.length,
-              chars: block.length,
-              has_file_hint: Boolean(fileHint),
-              ms: Date.now() - started,
+              hits,
+              chars,
+              has_file_cue: hasFileCue,
+              has_error_cue: hasErrorCue,
+              ms,
             });
-          }
-        }
+          },
+        });
       } catch (error) {
         recordRecall("recall_error");
         log("memory auto recall failed", { error: errorMessage(error) });

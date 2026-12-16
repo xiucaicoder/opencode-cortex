@@ -1,12 +1,15 @@
 import { describe, expect, it } from "bun:test";
 import {
+  applyAutoRecallToMessages,
   buildAutoRecallBlock,
   buildInjectionText,
   extractFileHint,
   InjectionCache,
   INJECTION_PREFIX,
   TurnRecallCache,
+  type ContextMessageLike,
 } from "../src/inject.js";
+import { createTestRuntime } from "./helpers.js";
 
 const titles = Array.from({ length: 160 }, (_, index) => ({
   id: `id-${index}`,
@@ -108,5 +111,185 @@ describe("memory context injection", () => {
     expect(text).toContain("[a1b2c3d4] v2 普通商品售后期限（已暂停召回，1 条候选）");
     expect(text).toContain("[e5f6a7b8] v1 退款渠道说明（仍可召回，存在待确认候选，2 条候选）");
     expect(text).toContain("cortex resolve");
+  });
+
+  it("recalls memories on file touch and tool error cues without breaking prefix stability or duplicating seen memories", async () => {
+    const runtime = createTestRuntime();
+    try {
+      runtime.embedder.set("支付回调幂等键约束\n支付网关回调幂等键必须使用渠道流水号", 0);
+      runtime.embedder.set("本地单测时区要求\n运行订单单测必须注入 TZ=Asia/Shanghai", 1.1);
+      await runtime.service.mutate({
+        action: "add",
+        title: "支付回调幂等键约束",
+        category: "data_constraint",
+        content: "支付网关回调幂等键必须使用渠道流水号",
+        related_files: ["src/payment/callback-handler.ts"],
+      });
+      await runtime.service.mutate({
+        action: "add",
+        title: "本地单测时区要求",
+        category: "pitfall",
+        content: "运行订单单测必须注入 TZ=Asia/Shanghai",
+        related_files: ["tests/order.test.ts"],
+      });
+
+      const cache = new TurnRecallCache();
+      const messages: ContextMessageLike[] = [
+        { id: "u1", role: "user", content: [{ type: "text", text: "帮我看下刚才那个逻辑" }] },
+        {
+          id: "a1",
+          role: "assistant",
+          content: [
+            { type: "tool-call", id: "call-read", name: "read_file", input: { filePath: "/tmp/proj/src/payment/callback-handler.ts" } },
+          ],
+        },
+        {
+          id: "t1",
+          role: "tool",
+          content: [
+            { type: "tool-result", id: "call-read", name: "read_file", result: { type: "text", value: "export function handle() {}" } },
+          ],
+        },
+      ];
+
+      await applyAutoRecallToMessages({
+        sessionID: "s-action",
+        messages,
+        service: runtime.service,
+        turnRecallCache: cache,
+        maxItems: 3,
+        maxChars: 1200,
+        projectRoot: "/tmp/proj",
+      });
+
+      const firstToolText = ((messages[2]!.content as Array<{ result: { value: string } }>)[0]!).result.value;
+      expect(firstToolText).toContain("支付回调幂等键约束");
+
+      // Subsequent tool error on bash triggers pitfall recall and preserves error result type,
+      // while call-read replays byte-for-byte identically and already-seen memories are not duplicated.
+      runtime.embedder.set("Error: Missing required env TZ=Asia/Shanghai", 1.1);
+      messages.push(
+        {
+          id: "a2",
+          role: "assistant",
+          content: [{ type: "tool-call", id: "call-bash", name: "bash", input: { command: "bun test" } }],
+        },
+        {
+          id: "t2",
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              id: "call-bash",
+              name: "bash",
+              result: { type: "error", value: "Error: Missing required env TZ=Asia/Shanghai" },
+            },
+          ],
+        }
+      );
+
+      await applyAutoRecallToMessages({
+        sessionID: "s-action",
+        messages,
+        service: runtime.service,
+        turnRecallCache: cache,
+        maxItems: 3,
+        maxChars: 1200,
+        projectRoot: "/tmp/proj",
+      });
+
+      expect(((messages[2]!.content as Array<{ result: { value: string } }>)[0]!).result.value).toBe(firstToolText);
+      const bashResult = (messages[4]!.content as Array<{ result: { type: string; value: string } }>)[0]!.result;
+      expect(bashResult.type).toBe("error");
+      expect(bashResult.value).toContain("本地单测时区要求");
+      expect(bashResult.value).not.toContain("支付回调幂等键约束");
+
+      // Turn 2 adds a new user message after t1/t2: historical tool recalls must still
+      // replay byte-for-byte identically to preserve Prefix Cache.
+      runtime.embedder.set("继续下一步", 2.0);
+      messages.push({ id: "u2", role: "user", content: [{ type: "text", text: "继续下一步" }] });
+      await applyAutoRecallToMessages({
+        sessionID: "s-action",
+        messages,
+        service: runtime.service,
+        turnRecallCache: cache,
+        maxItems: 3,
+        maxChars: 1200,
+        projectRoot: "/tmp/proj",
+      });
+      expect(((messages[2]!.content as Array<{ result: { value: string } }>)[0]!).result.value).toBe(firstToolText);
+      expect(((messages[4]!.content as Array<{ result: { value: string } }>)[0]!).result.value).toContain("本地单测时区要求");
+    } finally {
+      await runtime.cleanup();
+    }
+  });
+
+  it("does not mark memories truncated by maxChars as seen so they can still be recalled on file touch", async () => {
+    const runtime = createTestRuntime();
+    try {
+      runtime.embedder.set("订单规则一\n第一条核心业务规则，长度足够用于触发预算截断测试。", 0);
+      runtime.embedder.set("订单规则二\n第二条核心业务规则，首轮被截断但打开关联文件时必须能召回。", 0.5);
+      await runtime.service.mutate({
+        action: "add",
+        title: "订单规则一",
+        category: "domain_rule",
+        content: "第一条核心业务规则，长度足够用于触发预算截断测试。",
+      });
+      await runtime.service.mutate({
+        action: "add",
+        title: "订单规则二",
+        category: "domain_rule",
+        content: "第二条核心业务规则，首轮被截断但打开关联文件时必须能召回。",
+        related_files: ["src/order/validator.ts"],
+      });
+
+      runtime.embedder.set("请检查订单核心业务规则", 0);
+      const cache = new TurnRecallCache();
+      const messages: ContextMessageLike[] = [
+        { id: "u1", role: "user", content: [{ type: "text", text: "请检查订单核心业务规则" }] },
+      ];
+      // Budget fits header + footer + first line (~140 chars), truncating the second memory.
+      await applyAutoRecallToMessages({
+        sessionID: "s-trunc",
+        messages,
+        service: runtime.service,
+        turnRecallCache: cache,
+        maxItems: 3,
+        maxChars: 165,
+        projectRoot: "/tmp/proj",
+      });
+
+      const userBlock = (messages[0]!.content as Array<{ text: string }>)[1]?.text ?? "";
+      expect(userBlock).toContain("订单规则一");
+      expect(userBlock).not.toContain("订单规则二");
+
+      messages.push(
+        {
+          id: "a1",
+          role: "assistant",
+          content: [{ type: "tool-call", id: "call-val", name: "read_file", input: { filePath: "src/order/validator.ts" } }],
+        },
+        {
+          id: "t1",
+          role: "tool",
+          content: [{ type: "tool-result", id: "call-val", name: "read_file", result: { type: "text", value: "export {}" } }],
+        }
+      );
+
+      await applyAutoRecallToMessages({
+        sessionID: "s-trunc",
+        messages,
+        service: runtime.service,
+        turnRecallCache: cache,
+        maxItems: 3,
+        maxChars: 400,
+        projectRoot: "/tmp/proj",
+      });
+
+      const toolText = ((messages[2]!.content as Array<{ result: { value: string } }>)[0]!).result.value;
+      expect(toolText).toContain("订单规则二");
+    } finally {
+      await runtime.cleanup();
+    }
   });
 });

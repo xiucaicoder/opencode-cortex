@@ -185,3 +185,69 @@ test("an explicit later failure cancels an otherwise complete procedure", () => 
   m.push({ id: "reply", type: "user", text: "还是不行，配置没生效。" });
   expect(procedures(m, new Set(["u"]), "s", [])).toEqual([]);
 });
+
+test("allows read-only inspection between config write and readback", () => {
+  const read = tool("read_file", { path: "src/config.ts" }, "// timeout in minutes");
+  const result = extract([set, read, get(target)]);
+  expect(result).toHaveLength(1);
+  expect(result[0]?.title).toContain(target.key);
+});
+
+test("captures causal bash fail-then-pass verification command without copying raw output, and skips when files were edited in between", () => {
+  const failRun = tool(
+    "bash",
+    { command: "bun test tests/order.test.ts" },
+    "Error: Missing required env TZ=Asia/Shanghai and TEST_DB_ISOLATION=1",
+    "error"
+  );
+  const passRun = tool(
+    "bash",
+    { command: "TZ=Asia/Shanghai TEST_DB_ISOLATION=1 bun test tests/order.test.ts" },
+    "12 pass, 0 fail",
+    "completed"
+  );
+  const captured = extract([failRun, passRun]);
+  expect(captured).toHaveLength(1);
+  expect(captured[0]?.category).toBe("pitfall");
+  expect(captured[0]?.related_files).toEqual(["tests/order.test.ts"]);
+  expect(captured[0]?.content).toContain("TZ=Asia/Shanghai TEST_DB_ISOLATION=1");
+  expect(captured[0]?.content).not.toContain("Missing required env");
+
+  const editBetween = tool("edit_file", { filePath: "tests/order.test.ts" }, "edited", "completed");
+  expect(extract([failRun, editBetween, passRun])).toEqual([]);
+});
+
+test("rejects non-success or ambiguous command outputs and accepts positive pass signals", () => {
+  const failRun = tool("bash", { command: "bun test tests/order.test.ts" }, "Error: missing env", "error");
+  for (const ambiguousOutput of [
+    "0 pass, 1 fail",
+    "1 failed in 0.12s",
+    "error[E0308]: mismatched types",
+    "Usage: bun test [options]",
+    "0 pass, 0 fail",
+    "Command exited with code 1",
+    "unknown log line without pass confirmation",
+  ]) {
+    const ambiguousPass = tool(
+      "bash",
+      { command: "TZ=Asia/Shanghai bun test tests/order.test.ts" },
+      ambiguousOutput,
+      "completed"
+    );
+    expect(extract([failRun, ambiguousPass])).toEqual([]);
+  }
+
+  for (const positiveOutput of [
+    "12 pass, 0 fail",
+    "3 passed in 0.2s",
+    "Command exited with code 0",
+  ]) {
+    const okRun = tool(
+      "bash",
+      { command: "TZ=Asia/Shanghai bun test tests/order.test.ts" },
+      positiveOutput,
+      "completed"
+    );
+    expect(extract([failRun, okRun])).toHaveLength(1);
+  }
+});

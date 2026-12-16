@@ -50,7 +50,216 @@ function json(text: string) {
   }
 }
 
-function observed(turn: RawSessionMessage[], patterns: string[]) {
+type ProofResult = { title: string; content: string; message: RawSessionMessage; related_files?: string[] };
+
+const READ_ONLY_TOOL_RE =
+  /(?:^|[_:.])(?:read|read_file|view|cat|grep|ripgrep|rg|glob|find|ls|list|list_dir|search|memory_search|get_symbol|lsp_[a-z_]+)$/i;
+const SHELL_TOOL_RE = /^(?:[\w.-]+[_:.])?(?:bash|shell|exec|run_command)$/i;
+const MUTATING_TOOL_RE =
+  /(?:^|[_:.])(?:edit|edit_file|write|write_file|patch|apply_patch|multi_edit|replace|delete_file|notebook_edit)$/i;
+const NEGATIVE_TEXT_RE = /未生效|未成功|失败|未通过|已回滚|无法验证|not applied|failed/i;
+const CMD_FAILURE_RE =
+  /### Error|(?:^|\n)\s*(?:[A-Z]\w*Error|Error):|(?:^|\n)\s*error(?:\[E\d+\]| TS\d+):|(?:^|\n)\s*Traceback \(most recent call last\):|(?:^|\n)\s*[^\s:]+\.\w+:\d+:\d+:\s*undefined:|(?:^|\n)\s*(?:---\s*)?FAIL(?:ED)?\b|\b[1-9]\d*\s+fail(?:ed|s|ures?)?\b|\bERR_[A-Z0-9_]+|\bpanic:|(?:command\s+)?exit(?:ed)?\s+(?:with\s+)?(?:code|status)\s*[:=]?\s*[1-9]\d*|"isError"\s*:\s*true|"success"\s*:\s*false|执行失败|操作失败/m;
+const CMD_FAILURE_CI_RE =
+  /\b[1-9]\d*\s+fail(?:ed|s|ures?)?\b|(?:command\s+)?exit(?:ed)?\s+(?:with\s+)?(?:code|status)\s*[:=]?\s*[1-9]\d*|"isError"\s*:\s*true|"success"\s*:\s*false/i;
+const CMD_ZERO_OR_USAGE_RE =
+  /\b0\s+(?:pass(?:ed)?|tests?\s+(?:ran|passed|found))\b|no\s+tests?\s+(?:ran|found)|(?:^|\n)\s*usage:\s/i;
+const CMD_SUCCESS_RE =
+  /\b[1-9]\d*\s+pass(?:ed)?\b|\bpassed\s+[1-9]\d*\b|\btest result:\s*ok\b|(?:^|\n)\s*ok\s+\S+|\bBUILD\s+SUCCESS(?:FUL)?\b|\bFinished\b.*\btarget\(s\)|\bCompiled\s+successfully\b|(?:command\s+)?exit(?:ed)?\s+(?:with\s+)?(?:code|status)\s*[:=]?\s*0\b/i;
+
+interface ParsedVerificationCmd {
+  envAssignments: string[];
+  flags: string[];
+  runnerKey: string;
+  runnerLabel: string;
+  canonicalCmd: string;
+  relatedFiles: string[];
+}
+
+function truncateTitle(text: string, maxChars = 24): string {
+  const chars = [...text];
+  return chars.length <= maxChars ? text : `${chars.slice(0, Math.max(1, maxChars - 1)).join("")}…`;
+}
+
+function parseVerificationCommand(raw: unknown, patterns: string[]): ParsedVerificationCmd | undefined {
+  if (typeof raw !== "string") return;
+  const trimmed = raw.trim().replace(/^cd\s+(?:"[^"\n]+"|'[^'\n]+'|[^\s;&|]+)\s*&&\s*/, "");
+  if (!trimmed || trimmed.length > 160) return;
+  if (
+    /[\r\n|><`]|\$\(|<<|;\s*\S/.test(trimmed) ||
+    /https?:\/\//i.test(trimmed) ||
+    /(?:^|\s)(?:sudo|rm|curl|wget|ssh|scp|git\s+push|npm\s+publish)\b/i.test(trimmed) ||
+    /密码|密钥|凭证|账号|口令|token|secret|cookie|auth|password|passwd|api[_-]?key|bearer|private/i.test(trimmed) ||
+    /[A-Za-z0-9]{28,}/.test(trimmed) ||
+    redactSecrets(trimmed, patterns).hits > 0
+  ) {
+    return;
+  }
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return;
+
+  const envAssignments: string[] = [];
+  let idx = 0;
+  while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]{0,39}=[A-Za-z0-9_./:@+,-]{1,64}$/.test(tokens[idx]!)) {
+    envAssignments.push(tokens[idx]!);
+    idx++;
+  }
+  const rest = tokens.slice(idx);
+  if (rest.length === 0) return;
+
+  const r0 = rest[0]!;
+  const r1 = rest[1] ?? "";
+  const r2 = rest[2] ?? "";
+  let consumed = 0;
+  let runnerLabel = "";
+
+  if (r0 === "bun") {
+    if (["test", "check", "typecheck", "build", "lint"].includes(r1)) {
+      consumed = 2;
+      runnerLabel = `${r0} ${r1}`;
+    } else if (r1 === "run" && r2) {
+      consumed = 3;
+      runnerLabel = `${r0} ${r1} ${r2}`;
+    } else if (r1 === "x" && r2 === "tsc") {
+      consumed = 3;
+      runnerLabel = "tsc";
+    }
+  } else if (["npm", "pnpm", "yarn"].includes(r0)) {
+    if (["test", "build", "lint", "typecheck", "check"].includes(r1)) {
+      consumed = 2;
+      runnerLabel = `${r0} ${r1}`;
+    } else if (r1 === "run" && r2) {
+      consumed = 3;
+      runnerLabel = `${r0} ${r1} ${r2}`;
+    }
+  } else if ((r0 === "bunx" || r0 === "npx") && ["tsc", "vitest", "jest", "eslint", "biome", "playwright"].includes(r1)) {
+    consumed = 2;
+    runnerLabel = r1;
+  } else if ((r0 === "python" || r0 === "python3") && r1 === "-m" && r2 === "pytest") {
+    consumed = 3;
+    runnerLabel = "pytest";
+  } else if (["pytest", "tsc", "vitest", "jest", "make"].includes(r0)) {
+    consumed = 1;
+    runnerLabel = r0;
+  } else if (r0 === "cargo" && ["test", "check", "build", "clippy"].includes(r1)) {
+    consumed = 2;
+    runnerLabel = `${r0} ${r1}`;
+  } else if (r0 === "go" && ["test", "build", "vet"].includes(r1)) {
+    consumed = 2;
+    runnerLabel = `${r0} ${r1}`;
+  } else if ((r0 === "mvn" || r0 === "./mvnw") && ["test", "verify", "compile"].includes(r1)) {
+    consumed = 2;
+    runnerLabel = `mvn ${r1}`;
+  } else if ((r0 === "gradle" || r0 === "./gradlew") && ["test", "check", "build"].includes(r1)) {
+    consumed = 2;
+    runnerLabel = `gradle ${r1}`;
+  }
+
+  if (consumed === 0) return;
+
+  const flags: string[] = [];
+  const positionalTargets: string[] = [];
+  const argTakingFlags = new Set(["-p", "-c", "--config", "--project", "--timeout"]);
+  const tail = rest.slice(consumed);
+  for (let i = 0; i < tail.length; i++) {
+    const token = tail[i]!;
+    if (token.startsWith("-")) {
+      if (argTakingFlags.has(token) && i + 1 < tail.length && !tail[i + 1]!.startsWith("-")) {
+        flags.push(`${token} ${tail[i + 1]!}`);
+        i++;
+      } else {
+        flags.push(token);
+      }
+    } else {
+      positionalTargets.push(token);
+    }
+  }
+
+  const relatedFiles = positionalTargets.filter(
+    (t) => !t.startsWith("/") && !t.includes("..") && /\.[A-Za-z0-9]{1,8}$/.test(t)
+  );
+  const runnerKey = [runnerLabel, ...positionalTargets].join(" ");
+  const canonicalCmd = [...envAssignments, ...rest].join(" ");
+  return { envAssignments, flags, runnerKey, runnerLabel, canonicalCmd, relatedFiles };
+}
+
+function observedCommand(turn: RawSessionMessage[], patterns: string[]): ProofResult | undefined {
+  const failedByKey = new Map<string, { cmd: ParsedVerificationCmd; editEpoch: number }>();
+  let editEpoch = 0;
+  let proof: ProofResult | undefined;
+
+  for (const message of turn) {
+    if (message.error) return;
+    for (const part of message.content ?? []) {
+      if (part.type === "text" && proof && NEGATIVE_TEXT_RE.test(part.text ?? "")) return;
+      if (part.type !== "tool" || !part.name) continue;
+
+      if (MUTATING_TOOL_RE.test(part.name)) {
+        editEpoch++;
+        proof = undefined;
+        continue;
+      }
+      if (!SHELL_TOOL_RE.test(part.name)) continue;
+
+      const input = object(part.state?.input);
+      const parsed = parseVerificationCommand(input.command ?? input.cmd, patterns);
+      if (!parsed) {
+        editEpoch++;
+        proof = undefined;
+        continue;
+      }
+
+      const output = result(part);
+      const failed =
+        part.state?.status === "error" ||
+        CMD_FAILURE_RE.test(output) ||
+        CMD_FAILURE_CI_RE.test(output);
+      if (failed) {
+        const existing = failedByKey.get(parsed.runnerKey);
+        if (!existing || existing.editEpoch !== editEpoch) {
+          failedByKey.set(parsed.runnerKey, { cmd: parsed, editEpoch });
+        }
+        proof = undefined;
+        continue;
+      }
+
+      const succeeded =
+        part.state?.status === "completed" &&
+        output.trim().length > 0 &&
+        !CMD_ZERO_OR_USAGE_RE.test(output) &&
+        CMD_SUCCESS_RE.test(output);
+      if (!succeeded) continue;
+
+      const prior = failedByKey.get(parsed.runnerKey);
+      if (!prior || prior.editEpoch !== editEpoch || prior.cmd.canonicalCmd === parsed.canonicalCmd) {
+        continue;
+      }
+
+      const priorEnv = new Set(prior.cmd.envAssignments);
+      const priorFlags = new Set(prior.cmd.flags);
+      const addedDiff = [
+        ...parsed.envAssignments.filter((e) => !priorEnv.has(e)),
+        ...parsed.flags.filter((f) => !priorFlags.has(f)),
+      ];
+      if (addedDiff.length === 0) continue;
+
+      const shortTarget = parsed.relatedFiles[0]?.split("/").pop() ?? parsed.runnerLabel;
+      const title = truncateTitle(`${shortTarget} · 运行参数要求`, 24);
+      const content =
+        `直接执行 \`${prior.cmd.canonicalCmd}\` 会失败，需补充 \`${addedDiff.join(" ")}\`，使用 \`${parsed.canonicalCmd}\` 运行。\n` +
+        `验证：执行同一目标命令通过且无报错。`;
+      proof = {
+        title,
+        content,
+        message,
+        related_files: parsed.relatedFiles.slice(0, 3),
+      };
+    }
+  }
+  return proof;
+}
+
+function observed(turn: RawSessionMessage[], patterns: string[]): ProofResult | undefined {
   const steps: string[] = [];
   let saved = false;
   let lastUrl = "";
@@ -60,7 +269,7 @@ function observed(turn: RawSessionMessage[], patterns: string[]) {
   let field = "";
   let browser = "";
   let refreshed = false;
-  let proof: { title: string; content: string; message: RawSessionMessage } | undefined;
+  let proof: ProofResult | undefined;
   let config: { prefix: string; key: string; env: string; value: boolean | number; write: string } | undefined;
   for (const message of turn) {
     if (message.error) return;
@@ -75,6 +284,7 @@ function observed(turn: RawSessionMessage[], patterns: string[]) {
       const input = object(part.state?.input);
       const name = part.name;
       if (!/browser_|_config$/.test(name)) {
+        if (READ_ONLY_TOOL_RE.test(name)) continue;
         if (browser || config) return;
         continue;
       }
@@ -240,7 +450,7 @@ export function procedures(
   let turn: RawSessionMessage[] | undefined;
   function finish() {
     if (!turn?.length) return;
-    const proof = observed(turn, patterns);
+    const proof = observed(turn, patterns) ?? observedCommand(turn, patterns);
     if (
       !proof ||
       [...proof.content].length > MAX_CONTENT_CHARS ||
@@ -253,7 +463,7 @@ export function procedures(
       category: "pitfall",
       title: proof.title,
       content: proof.content,
-      related_files: [],
+      related_files: proof.related_files ?? [],
       source_ref: sessionSourceRef(sessionID, proof.message.id),
       evidence_at: proof.message.time?.created,
       tentative: false,
@@ -281,8 +491,8 @@ export function reconcileProcedures(items: AutoMutation[], old: MemoryHit[]): Au
       same.length === 1 &&
       same[0]!.source === "auto" &&
       same[0]!.content !== item.content &&
-      same[0]!.content.includes("\n验证：刷新后确认「") &&
-      item.content.includes("\n验证：刷新后确认「")
+      /\n验证：(?:刷新后确认「|通过 |执行)/.test(same[0]!.content) &&
+      /\n验证：(?:刷新后确认「|通过 |执行)/.test(item.content)
     )
       result.push({ ...item, action: "update", id: same[0]!.id, version: same[0]!.version });
   }
