@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui";
 // These modules are supplied by OpenCode's TUI runtime, never by the server.
 // @ts-ignore optional host peer
-import { createElement, insert } from "@opentui/solid";
+import { createElement, insert, setProp } from "@opentui/solid";
 // @ts-ignore optional host peer
 import { createSignal, onCleanup, createEffect } from "solid-js";
 import { activityLine, activityRpc, type Activity } from "./activity.js";
@@ -34,6 +34,7 @@ const plugin: Plugin.Definition = {
     }] }));
     return ctx.ui.slot({ append: "sidebar.content", render: props => {
       const node = createElement("text");
+      createEffect(() => setProp(node, "fg", ctx.theme.text.base ?? ctx.theme.text.default));
       const [line, setLine] = createSignal("");
       insert(node, line);
       createEffect(() => {
