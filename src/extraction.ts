@@ -1,4 +1,4 @@
-import { readbackEvidence, procedures, reconcileProcedures, type SessionPart } from "./procedure.js";
+import { supportsConclusion, type ToolSupport, readbackEvidence, procedures, reconcileProcedures, type SessionPart } from "./procedure.js";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CortexConfig } from "./config.js";
@@ -33,6 +33,7 @@ export interface ExtractMessage {
   created: number;
   readback?: string[];
   actions?: string[];
+  support?: ToolSupport;
 }
 
 export interface ExtractItem {
@@ -171,7 +172,11 @@ function buildIncrement(
     const redacted = redact(message.text);
     const offset = i === previous && cursor.offset < redacted.length ? cursor.offset : 0;
     const index = fragments.length + 1;
-    const encode = (text: string) => JSON.stringify({ index, role: message.role, text, actions: message.actions, readback: message.readback });
+    // Drop optional metadata first when a small input limit would block the cursor.
+    const base = { index, role: message.role };
+    const meta = { actions: message.actions, readback: message.readback, support: message.support?.kind };
+    const includeMeta = JSON.stringify({ ...base, ...meta, text: "" }).length + 6 <= limits.maxInputChars;
+    const encode = (text: string) => JSON.stringify({ ...base, text, ...(includeMeta ? meta : {}) });
     const budget = limits.maxInputChars - inputChars - (lines.length ? 1 : 0);
     const remaining = redacted.slice(offset);
     const available = message.role === "assistant" && remaining.length > limits.maxAssistantChars
@@ -526,14 +531,19 @@ async function groundItems(
         reject(evidence.role !== "user" ? "evidence_role" : !userCompatible ? "evidence_incompatible" : "evidence_quote");
         continue;
       }
-      // Independent readback may support a new tentative pitfall, never an update.
+      // Without user adoption, tool evidence can only create a tentative entry.
       const reply = messages[messages.indexOf(evidence) + 1];
       const adopted = reply?.role === "user" && explicitAdoption(reply.text);
-      const verified = item.action === "add" && item.category === "pitfall" &&
-        confidence === "tentative" && evidence_quote && evidence.text.includes(evidence_quote) &&
-        evidence.readback?.some(field => item.content.includes(field) && evidence_quote.includes(field)) &&
-        !(reply?.role === "user" && /不对|没生效|未生效|失败|回滚|错误|没解决|不行/.test(reply.text));
-      if (evidence.role !== "assistant" || (!adopted && !verified) || /可能|猜测|推测|尚未确认|待验证|[？?]/u.test(evidence.text)) {
+      const readback = item.category === "pitfall" &&
+        evidence.readback?.some(field => item.content.includes(field) && evidence_quote.includes(field));
+      const corroborated = evidence.support &&
+        (evidence.support.kind === "source" || item.category === "pitfall") &&
+        supportsConclusion(evidence.support, evidence_quote, item.content);
+      const verified = item.action === "add" && confidence === "tentative" &&
+        evidence_quote && evidence.text.includes(evidence_quote) && (readback || corroborated) &&
+        !(reply?.role === "user" && (ADOPTION_VETO_RE.test(reply.text) || /没生效|未生效|失败|回滚|错误|没解决|不行|不正确|没成功/.test(reply.text)));
+      if (evidence.role !== "assistant" || (!adopted && !verified) ||
+          /可能|猜测|推测|尚未确认|待验证|[？?]/u.test(verified ? evidence_quote : evidence.text)) {
         reject("not_adopted");
         continue;
       }
@@ -670,9 +680,11 @@ export async function runAutoExtraction(
     const allMessages = toExtractMessages(rawMessages);
     if (!config.autoExtract.verifyEnabled && config.tentative.enabled) {
       const summaries = new Map<string, string[]>();
-      const proofs = readbackEvidence(rawMessages, config.blockedPatterns, summaries);
+      const support = new Map<string, ToolSupport>();
+      const proofs = readbackEvidence(rawMessages, config.blockedPatterns, summaries, support);
       for (const message of allMessages) {
         message.actions = summaries.get(message.id);
+        message.support = support.get(message.id);
         const fields = proofs.get(message.id);
         if (fields) message.readback = fields;
       }
@@ -712,7 +724,7 @@ export async function runAutoExtraction(
     // minimum. Skip the success cooldown until the backlog is drained.
     const hasBacklog = cursor.messageId !== null && state.last_extracted_at === null;
     const completedAt = increment.hasMore ? null : now;
-    const hasProof = increment.messages.some(m => m.readback?.length);
+    const hasProof = increment.messages.some(m => m.readback?.length || m.support);
     if (!hasProof && increment.userCount === 0) {
       // Assistant-only material cannot substantiate a new memory.
       const applied = await deps.service.applyExtractionBatch(

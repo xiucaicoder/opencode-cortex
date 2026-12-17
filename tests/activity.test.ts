@@ -109,3 +109,51 @@ test("real queue cancels countdown and publishes only the active job result", as
     expect(activity.get("b").title).toBe("回读");
   } finally { await queue.close(); await runtime.cleanup(); }
 });
+
+const renewal = "网关接口续期需进入授权管理，选择接口后提交续期，并检查有效期已更新，续期成功";
+const rule = "优惠券核销必须校验原订单归属且禁止跨店使用";
+for (const [label, name, output, text, reply, expected] of [
+  ["short receipt", "shell", "续期成功", renewal, "", true],
+  ["plain text receipt", "shell", "网关接口续期成功，有效期更新", renewal, "", true],
+  ["structured receipt", "api_request", '{"success":true}', renewal, "", true],
+  ["document rule", "docs_read", "业务说明：" + rule, rule, "", true],
+  ["unsupported document claim", "docs_read", "优惠券说明另见帮助", rule, "", false],
+  ["unrelated success on same service", "shell", "网关接口登录成功", renewal, "", false],
+  ["receipt later denied", "shell", "网关接口续期成功", renewal, "错了", false],
+  ["no business result", "shell", "网关接口续期 exit code: 0", renewal, "", false],
+  ["pending approval", "shell", "网关接口续期提交成功，待审批", renewal, "", false],
+  ["failure after success", "shell", "网关接口续期成功，回滚失败", renewal, "", false],
+  ["user contradiction", "shell", "网关接口续期成功", renewal, "不对，还是失败", false],
+  ["uncertain conclusion", "shell", "网关接口续期成功", "可能" + renewal, "", false],
+  ["unrelated receipt", "shell", "文件上传成功", renewal, "", false],
+] as const) {
+  test("tool evidence: " + label, async () => {
+    const r = createTestRuntime();
+    try {
+      const input = { method: "POST", action: name === "api_request" ? "接口续期" : "run",
+        command: "private-sample", password: "private-sample" };
+      const messages: RawSessionMessage[] = [
+        { type: "user", id: "u", text: "请操作并检查最终结果，说明以后如何处理同样问题" },
+        { type: "assistant", id: "work", content: [{ type: "tool", name, state: {
+          status: "completed", input, content: [{ type: "text", text: output + (name === "api_request" ? "" : "\nprivate-sample") }]
+        } }] },
+        { type: "assistant", id: "a", text },
+      ];
+      if (reply) messages.push({ type: "user", id: "r", text: reply });
+      const outcome = await runAutoExtraction("case", r.config, {
+        service: r.service, readPrompt: () => "test", getMessages: async () => messages,
+        generate: async prompt => {
+          expect(prompt).not.toContain("private-sample");
+          expect(prompt).not.toContain("password");
+          expect(prompt).toContain("POST");
+          if (name === "api_request") expect(prompt).toContain("操作=接口续期");
+          return JSON.stringify([{ action: "add", category: text === rule ? "domain_rule" : "pitfall",
+            title: "操作规范", content: text, evidence_index: 2, evidence_quote: text, confidence: "tentative" }]);
+        },
+      });
+      expect(outcome.status).toBe("ok");
+      expect(outcome.added).toBe(expected ? 1 : 0);
+      if (expected) expect((await r.service.listActive())[0]?.tentative).toBe(true);
+    } finally { await r.cleanup(); }
+  });
+}

@@ -499,14 +499,84 @@ export function reconcileProcedures(items: AutoMutation[], old: MemoryHit[]): Au
   return result;
 }
 
+// Match locally against the assistant's own words. Never serialize tool output,
+// command arguments, document excerpts or URLs into the extraction request.
+export type ToolSupport = { kind: "operation" | "source"; anchors: string[] };
+
+const positive = /(?:已生效|验证通过|成功|已完成|已通过|\b(?:succeeded|successful|verified|passed)\b)/i;
+const negative = /失败|未成功|不成功|未生效|未通过|未完成|待审批|待处理|审批中|未解决|未确认|无法验证|已撤销|待验证|未验证|尚未|回滚|无法确认|\b(?:error|failed|failure|pending|rollback|denied|unsuccessful)\b|\bnot\s+(?:successful|verified|applied)\b/i;
+
+function supportedByTool(name: string, input: Fields, output: string, data: Fields, text: string): ToolSupport | undefined {
+  if (CMD_FAILURE_CI_RE.test(output) || /(?:^|[_.-])memory(?:[_.-]|$)/i.test(name)) return;
+  const source = /(?:^|[_.-])(?:read|view|fetch|search|lookup|cat|grep|docs?)(?:[_.-]|$)/i.test(name);
+  if (source) {
+    const anchors = text.split(/[。；;！!?？：\n]/).map(s => s.trim())
+      .filter(s => s.length >= 8 && s.length <= 200 && output.includes(s)).slice(0, 4);
+    if (anchors.length) return { kind: "source", anchors };
+    return;
+  }
+  if (!positive.test(text) || negative.test(text) || negative.test(output) ||
+      CMD_FAILURE_RE.test(output) || /^(GET|HEAD)$/i.test(String(input.method))) return;
+  const success = data.success === true || data.affectedRows === 1 || /^(success|succeeded|verified)$/i.test(String(data.status)) ||
+    (!Object.keys(data).length && positive.test(output));
+  if (!success || data.affectedRows === 0 || CMD_ZERO_OR_USAGE_RE.test(output)) return;
+  // A success on some other task must not validate the user's requested action.
+  const context = (Object.keys(data).length
+    ? [name, input.action, input.operation, output].filter(v => typeof v === "string").join(" ")
+    : output).toLowerCase();
+  // A short receipt such as “发布成功” is stronger than a shared system name.
+  const outcome = output.match(/([\p{Script=Han}]{2})成功/u)?.[1];
+  if (outcome && !/操作|执行|处理|请求|返回|调用|提交/.test(outcome)) {
+    if (!text.includes(outcome)) return;
+    return { kind: "operation", anchors: [outcome + "成功"] };
+  }
+  const terms = text.replace(/成功|已完成|验证通过|已生效|操作|执行|结果|已确认|确认|提交|更新|\b(?:success\w*|verified|passed|true|false|status)\b/gi, " ");
+  const anchors = new Set<string>();
+  for (const match of terms.matchAll(/[a-zA-Z_][\w.-]{3,48}|[\p{Script=Han}]{2,}/gu)) {
+    const word = match[0];
+    if (/^[a-zA-Z_]/.test(word)) {
+      if (context.includes(word.toLowerCase())) anchors.add(word);
+    } else {
+      for (let i = 0; i < word.length - 1 && anchors.size < 12; i++) {
+        const pair = word.slice(i, i + 2);
+        if (context.includes(pair)) anchors.add(pair);
+      }
+    }
+    if (anchors.size >= 12) break;
+  }
+  if (anchors.size >= 2 || [...anchors].some(a => a.length >= 4)) return { kind: "operation", anchors: [...anchors] };
+}
+
+export function supportsConclusion(support: ToolSupport, quote: string, content: string) {
+  if (support.kind === "source") return support.anchors.some(a => quote.includes(a) && content.includes(a));
+  const shared = support.anchors.filter(a => quote.includes(a) && content.includes(a));
+  return positive.test(quote) && !negative.test(quote) &&
+    (shared.length >= 2 || shared.some(a => a.length >= 4));
+}
+
 // Compare values locally. Only field names leave this function, never tool payloads.
-export function readbackEvidence(messages: RawSessionMessage[], patterns: string[], summaries?: Map<string, string[]>) {
+export function readbackEvidence(messages: RawSessionMessage[], patterns: string[], summaries?: Map<string, string[]>, support?: Map<string, ToolSupport>) {
+  let last: SessionPart | undefined;
+  let conclusionText = "";
   const proofs = new Map<string, string[]>();
   let write: { name: string; input: Fields } | undefined;
   let fields: string[] = [];
   let actions: string[] = [];
   let conclusion: string | undefined;
   function finish() {
+    if (conclusion && last?.name && support) {
+      const output = result(last);
+      const matched = supportedByTool(last.name, object(last.state?.input), output, json(output), conclusionText);
+      if (matched) {
+        support.set(conclusion, matched);
+        const input = object(last.state?.input);
+        const action = input.action ?? input.operation;
+        if (typeof action === "string" && /^[A-Za-z_\p{Script=Han}]{2,24}$/u.test(action) &&
+            conclusionText.includes(action) && !redactSecrets(action, patterns).hits && actions.length)
+          actions[actions.length - 1] += " 操作=" + action;
+      }
+    }
+    last = undefined;
     if (conclusion && actions.length) summaries?.set(conclusion, actions);
     actions = [];
     if (conclusion && fields.length) proofs.set(conclusion, fields);
@@ -517,9 +587,10 @@ export function readbackEvidence(messages: RawSessionMessage[], patterns: string
   for (const message of messages) {
     if (message.type === "user") finish();
     if (message.type !== "assistant") continue;
-    if (message.error) { fields = []; write = undefined; continue; }
+    if (message.error) { fields = []; write = undefined; last = undefined; conclusion = undefined; continue; }
     for (const part of Array.isArray(message.content) ? message.content : []) {
       if (part.type !== "tool") continue;
+      last = undefined;
       const prior = write;
       write = undefined;
       fields = [];
@@ -540,11 +611,20 @@ export function readbackEvidence(messages: RawSessionMessage[], patterns: string
         actions[actions.length - 1] = name + ":失败";
         continue;
       }
+      last = part;
+      const params = Object.keys(input).filter(k => /^[a-zA-Z_][a-zA-Z_]{1,23}$/.test(k) &&
+        !/secret|auth|token|pass|key|cookie|credential/i.test(k) && !redactSecrets(k, patterns).hits).slice(0, 3);
+      const method = typeof input.method === "string" && /^(GET|PUT|POST|PATCH|DELETE)$/i.test(input.method) ? input.method : "";
+      const signal = negative.test(output) || CMD_FAILURE_CI_RE.test(output) ? "异常" :
+        data.success === true || data.affectedRows === 1 || positive.test(output) ? "成功信号" : "";
+      const details = [method, params.join(","), signal].filter(Boolean).join(" ");
+      if (details) actions[actions.length - 1] += " " + details;
       const keys = Object.keys(input);
       if (!keys.length || keys.some(k => !["boolean","number","string"].includes(typeof input[k]) || input[k] === "")) continue;
       const row = data.data ? object(data.data) : data;
       if (prior && prior.name !== part.name && keys.every(k =>
           Object.hasOwn(prior.input,k) && prior.input[k] === input[k] && row[k] === input[k])) {
+        last = undefined; // A mismatched readback must never fall back to a generic success.
         const changed = Object.keys(prior.input).filter(k => !Object.hasOwn(input,k));
         if (changed.length && changed.every(k => row[k] === prior.input[k] &&
             !/^(success|status|error|pending|affectedRows|isError)$/i.test(k))) {
@@ -560,7 +640,10 @@ export function readbackEvidence(messages: RawSessionMessage[], patterns: string
     }
     const text = Array.isArray(message.content)
       ? message.content.filter(p => p.type === "text").map(p => p.text).join(" ") : message.text;
-    if (text?.trim()) conclusion = NEGATIVE_TEXT_RE.test(text) ? undefined : message.id;
+    if (text?.trim()) {
+      conclusionText = text;
+      conclusion = NEGATIVE_TEXT_RE.test(text) ? undefined : message.id;
+    }
   }
   finish();
   return proofs;
