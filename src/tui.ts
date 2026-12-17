@@ -4,14 +4,13 @@ import type { Plugin } from "@opencode/plugin/tui";
 import { createElement, insert, setProp } from "@opentui/solid";
 // @ts-ignore optional host peer
 import { createSignal, onCleanup, createEffect } from "solid-js";
-import { activityLine, activityRpc, type Activity } from "./activity.js";
+import { activityLine, sidebarLine, activityRpc, type Activity } from "./activity.js";
 
 const plugin: Plugin.Definition = {
   id: "opencode-cortex:tui",
   setup(ctx) {
     if (typeof ctx.client.rpc !== "function") return;
     const client = ctx.client.rpc(activityRpc);
-    const warned = new Map<string, number>();
     async function read(id: string): Promise<Activity> {
       const raw = await client.read(id, { location: ctx.location, signal: AbortSignal.timeout(2500) });
       return JSON.parse(String(raw));
@@ -34,7 +33,7 @@ const plugin: Plugin.Definition = {
     }] }));
     return ctx.ui.slot({ append: "sidebar.content", render: props => {
       const node = createElement("text");
-      createEffect(() => setProp(node, "fg", ctx.theme.text.base ?? ctx.theme.text.default));
+      createEffect(() => setProp(node, "fg", ctx.theme.text.muted ?? ctx.theme.text.subdued ?? ctx.theme.text.base ?? ctx.theme.text.default));
       const [line, setLine] = createSignal("");
       insert(node, line);
       createEffect(() => {
@@ -45,12 +44,8 @@ const plugin: Plugin.Definition = {
         async function refresh() {
           const state = await read(id).catch(() => null);
           if (stopped) return;
-          setLine("记忆 · " + (state ? activityLine(state) : "服务暂不可用"));
-          if (state && state.failures >= 2 && state.warning && warned.get(id) !== state.warning) {
-            warned.set(id, state.warning);
-            ctx.ui.toast.show({ variant: "warning", message: "记忆提取连续失败，输入 /memory 查看", sessionID: id });
-          }
-          timer = setTimeout(refresh, state?.due ? 1000 : 3000);
+          setLine("记忆 · " + (state ? sidebarLine(state) : "异常"));
+          timer = setTimeout(refresh, 3000);
         }
         void refresh();
         onCleanup(() => { stopped = true; clearTimeout(timer); });

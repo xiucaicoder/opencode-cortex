@@ -1,6 +1,6 @@
 import { ExtractionQueue } from "../src/extraction-queue.js";
 import { expect, test } from "bun:test";
-import { Activities, activityLine } from "../src/activity.js";
+import { Activities, activityLine, sidebarLine } from "../src/activity.js";
 import { runAutoExtraction, type RawSessionMessage } from "../src/extraction.js";
 import { readbackEvidence } from "../src/procedure.js";
 import { createTestRuntime } from "./helpers.js";
@@ -54,22 +54,26 @@ test("a new turn or later failed tool invalidates the readback", () => {
   expect(readbackEvidence(split, []).size).toBe(0);
 });
 
-test("activity isolates sessions, expires titles and warns once per failure streak", () => {
+test("sidebar stays quiet while details keep timing and titles isolated per session", () => {
   const a = new Activities(true);
+  expect(sidebarLine(a.get("a"))).toBe("就绪");
   a.set("a", "等待提取", 61000);
+  expect(sidebarLine(a.get("a"))).toBe("待整理");
   expect(activityLine(a.get("a"), 1000)).toBe("等待提取 60s");
+  expect(activityLine(a.get("a"), 31000)).toBe("等待提取 30s");
   a.recall("b", 3);
   expect(a.get("a").recalled).toBe(0);
-  a.finish("a", { status: "ok", added: 1, lastTitle: "预览" });
-  expect(activityLine(a.get("a"))).toContain("预览");
-  expect(activityLine(a.get("a"), Date.now()+9000)).not.toContain("预览");
-  a.finish("a", { status: "failed" });
-  expect(a.get("a").warning).toBe(0);
-  a.finish("a", { status: "failed" });
-  const warning = a.get("a").warning;
-  expect(warning).toBeGreaterThan(0);
-  a.finish("a", { status: "failed" });
-  expect(a.get("a").warning).toBe(warning);
+  expect(sidebarLine(a.set("a", "正在提取"))).toBe("整理中");
+  a.finish("a", { status: "ok", added: 1, updated: 1, lastTitle: "预览" });
+  expect(sidebarLine(a.get("a"))).toBe("已记住 2 条");
+  expect(a.get("a").title).toBe("预览");
+  a.finish("a", { status: "failed" }, 61000);
+  expect(sidebarLine(a.get("a"))).toBe("异常");
+  expect(activityLine(a.get("a"), 1000)).toBe("失败，等待重试 60s");
+  a.finish("a", { status: "ok" });
+  expect(sidebarLine(a.get("a"))).toBe("就绪");
+  expect(sidebarLine(a.get("b"))).toBe("已召回 3 条");
+  expect(sidebarLine(new Activities(false).get("a"))).toBe("自动提取已关闭");
   a.remove("a");
   expect(a.get("a").added).toBe(0);
   expect(a.get("b").recalled).toBe(3);
