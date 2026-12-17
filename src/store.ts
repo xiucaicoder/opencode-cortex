@@ -730,11 +730,11 @@ export class MemoryStore {
     await db.run("DELETE FROM activity WHERE at < ?", at - 7 * 86400000);
   }
 
-  async activityStats(now = Date.now()) {
+  async activityStats(now = Date.now(), since = now - 7 * 86400000) {
     const db = await this.query();
     const available = await db.get("SELECT name FROM sqlite_master WHERE type='table' AND name='activity'");
     if (!available) return null;
-    const rows = await db.all("SELECT * FROM activity WHERE at >= ? ORDER BY ms", now - 7 * 86400000) as
+    const rows = await db.all("SELECT * FROM activity WHERE at >= ? ORDER BY ms", since) as
       Array<{kind: string; at: number; added: number; updated: number; skipped: number; duplicates: number; ms: number}>;
     const count = (kind: string) => rows.filter(r => r.kind === kind).length;
     const ok = rows.filter(r => r.kind === "ok");

@@ -1,10 +1,11 @@
+import { openManager } from "./management-ui.js";
 import type { Plugin } from "@opencode/plugin/tui";
 // These modules are supplied by OpenCode's TUI runtime, never by the server.
 // @ts-ignore optional host peer
 import { createElement, insert, setProp } from "@opentui/solid";
 // @ts-ignore optional host peer
 import { createSignal, onCleanup, createEffect } from "solid-js";
-import { activityLine, sidebarLine, activityRpc, type Activity } from "./activity.js";
+import { sidebarLine, activityRpc, type Activity } from "./activity.js";
 
 const plugin: Plugin.Definition = {
   id: "opencode-cortex:tui",
@@ -15,25 +16,36 @@ const plugin: Plugin.Definition = {
       const raw = await client.read(id, { location: ctx.location, signal: AbortSignal.timeout(2500) });
       return JSON.parse(String(raw));
     }
+    let opened = false;
+    async function open(id?: string) {
+      if (opened) return;
+      opened = true;
+      try {
+        await openManager(ctx.ui.dialog, async (action, args) => {
+          const raw = await client.manage(JSON.stringify({ action, ...args }), { location: ctx.location });
+          const response = JSON.parse(String(raw));
+          if (response.error) throw new Error(response.error);
+          return response.value;
+        }, async () => id ? read(id) : undefined);
+      } catch {
+        await ctx.ui.dialog.alert({ title: "记忆管理", message: "无法读取项目记忆，请检查插件是否已重启" });
+      } finally { opened = false; }
+    }
     ctx.keymap.layer(() => ({ mode: "global", commands: [{
-      id: "cortex.memory", palette: true, group: "Cortex", title: "查看本次会话记忆", slash: { name: "memory" },
-      run: async () => {
+      id: "cortex.memory", palette: true, group: "Cortex", title: "管理项目记忆", slash: { name: "memory" },
+      run: () => {
         const route = ctx.ui.router.current();
-        const state = route.type === "session" ? await read(route.sessionID).catch(() => null) : undefined;
-        await ctx.ui.dialog.alert({
-          title: "Cortex · 当前服务运行期间的会话记忆",
-          message: state ? [
-            activityLine(state),
-            `自动召回 ${state.recalled} · 自动新增 ${state.added} · 更新 ${state.updated}`,
-            state.title && "最近新增：" + state.title,
-            state.detail && "最近提取：" + state.detail,
-          ].filter(Boolean).join("\n") : state === null ? "记忆服务暂不可用" : "请先打开会话",
-        });
+        return open(route.type === "session" ? route.sessionID : undefined);
       },
     }] }));
     return ctx.ui.slot({ append: "sidebar.content", render: props => {
       const node = createElement("text");
-      createEffect(() => setProp(node, "fg", ctx.theme.text.muted ?? ctx.theme.text.subdued ?? ctx.theme.text.base ?? ctx.theme.text.default));
+      const [hover, setHover] = createSignal(false);
+      setProp(node, "onMouseOver", () => setHover(true));
+      setProp(node, "onMouseOut", () => setHover(false));
+      setProp(node, "onMouseUp", (e: { button: number }) => { if (e.button === 0) void open(props.sessionID); });
+      createEffect(() => setProp(node, "fg", (hover() ? ctx.theme.text.base : ctx.theme.text.muted)
+        ?? ctx.theme.text.subdued ?? ctx.theme.text.base ?? ctx.theme.text.default));
       const [line, setLine] = createSignal("");
       insert(node, line);
       createEffect(() => {

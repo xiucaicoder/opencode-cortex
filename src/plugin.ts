@@ -1,3 +1,4 @@
+import { managerRequest } from "./manager.js";
 import { Activities, activityRpc } from "./activity.js";
 import { dream } from "./dream.js";
 import { ExtractionQueue } from "./extraction-queue.js";
@@ -63,6 +64,7 @@ const OpenCodeCortexPlugin: Plugin = {
     const { config, service } = runtime;
     const activity = new Activities(config.autoExtract.enabled);
     const registration = await ctx.rpc?.register?.(activityRpc, {
+      manage: async input => managerRequest(runtime, String(input)),
       read: async id => JSON.stringify(activity.get(String(id))),
     }).catch(() => { log("activity RPC unavailable"); });
 

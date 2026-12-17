@@ -2,7 +2,7 @@ import type { ExtractionOutcome } from "./extraction.js";
 
 export const activityRpc = {
   id: "opencode-cortex.activity.v1",
-  methods: { read: { input: { type: "string" }, output: { type: "string" } } },
+  methods: { manage: { input: { type: "string" }, output: { type: "string" } }, read: { input: { type: "string" }, output: { type: "string" } } },
   events: {},
 } as const;
 

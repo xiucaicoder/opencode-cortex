@@ -9,7 +9,6 @@ import type { MemoryConflict } from "./store.js";
 
 const USAGE = [
   "用法:",
-  "  cortex web                                     在本机查看和编辑项目记忆",
   "  cortex stats                                   查看最近七天的自动记忆统计",
   "  cortex list [--all | --conflicts]              查看项目记忆或待处理冲突",
   "  cortex resolve [id] [--keep | --accept <n> | --content <text> [--title <text>]]",
@@ -391,13 +390,6 @@ export async function runCli(argv: string[], cwd = process.cwd()): Promise<numbe
   const [command, ...rest] = argv;
   if (!command || command === "-h" || command === "--help" || command === "help") {
     console.log(USAGE);
-    return 0;
-  }
-  if (command === "web") {
-    if (rest.length) return 2;
-    const { serveMemories } = await import("./web.js");
-    const { url } = serveMemories(cwd);
-    console.log("在本机浏览器打开以下地址，按 Ctrl+C 停止服务。\n" + url);
     return 0;
   }
   if (command === "stats") return rest.length ? 2 : cmdStats(cwd);

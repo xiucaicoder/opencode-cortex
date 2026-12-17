@@ -83,7 +83,10 @@ export async function dream(runtime: Pick<Runtime, "config" | "store" | "service
       }
     }
     if (signal.aborted) return;
-    await store.setMeta("dream.cursor", JSON.stringify(batch.cursor));
+    await store.inTransaction(async tx => {
+      await tx.setMeta("dream.cursor", JSON.stringify(batch.cursor));
+      await tx.setMeta("dream.summary", JSON.stringify({ at: now, pairs: pairs.length, changed }));
+    });
     completed = true;
     log("dream finished", { pairs: pairs.length, changed });
   } finally {

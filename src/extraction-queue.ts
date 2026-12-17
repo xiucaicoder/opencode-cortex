@@ -1,3 +1,4 @@
+import { trackExtraction } from "./manager.js";
 import type { Activities } from "./activity.js";
 import { randomUUID } from "node:crypto";
 import type { CortexConfig } from "./config.js";
@@ -83,6 +84,7 @@ export class ExtractionQueue {
       result = { status: "failed", reason: "session" };
     }
     if (result.status !== "skipped") {
+      await trackExtraction(this.store, id, result).catch(() => log("extraction details unavailable"));
       await this.store.recordActivity(result.dryRun ? "dry" : result.status, result)
         .catch(() => log("extraction metrics unavailable"));
     }
