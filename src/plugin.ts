@@ -1,3 +1,4 @@
+import { Activities, activityRpc } from "./activity.js";
 import { dream } from "./dream.js";
 import { ExtractionQueue } from "./extraction-queue.js";
 import { readFileSync } from "node:fs";
@@ -60,6 +61,10 @@ const OpenCodeCortexPlugin: Plugin = {
   async setup(ctx) {
     const runtime = createRuntime(ctx.location.directory);
     const { config, service } = runtime;
+    const activity = new Activities(config.autoExtract.enabled);
+    const registration = await ctx.rpc?.register?.(activityRpc, {
+      read: async id => JSON.stringify(activity.get(String(id))),
+    }).catch(() => { log("activity RPC unavailable"); });
 
     // Session-level system prompt snapshot: frozen for the session lifetime when
     // injectOn="first" so background writes never invalidate inference prefix cache.
@@ -143,6 +148,7 @@ const OpenCodeCortexPlugin: Plugin = {
           onUserRecall: ({ hits, chars, hasFileHint, ms, hit }) => {
             recordRecall(hit ? "hit" : "miss", ms);
             if (hit) {
+              activity.recall(event.sessionID, hits);
               log("memory auto recall", {
                 session_id: event.sessionID,
                 hits,
@@ -154,6 +160,7 @@ const OpenCodeCortexPlugin: Plugin = {
           },
           onActionRecall: ({ hits, chars, hasFileCue, hasErrorCue, ms }) => {
             recordRecall("hit", ms);
+            activity.recall(event.sessionID, hits);
             log("memory action recall", {
               session_id: event.sessionID,
               hits,
@@ -239,9 +246,9 @@ const OpenCodeCortexPlugin: Plugin = {
         readPrompt: readExtractionPrompt,
         getMessages,
       });
-      if (result.status === "skipped") log("auto extraction: skipped", { reason: result.reason });
+      if (result.status === "skipped") log("auto extraction: skipped", { session_id: sessionID, reason: result.reason });
       return result;
-    });
+    }, activity);
     await queue.restore().catch(() => log("extraction queue restore failed"));
     await ctx.session.hook("experimental.idle", async (event) => {
       active.delete(event.sessionID);
@@ -269,6 +276,7 @@ const OpenCodeCortexPlugin: Plugin = {
           if (location && location !== ctx.location.directory) continue;
           if (event.type === "session.execution.failed" || event.type === "session.execution.interrupted") {
             active.delete(event.data.sessionID);
+            activity.set(event.data.sessionID, "会话中断");
           } else if (event.type === "session.compaction.ended") {
             log("memory context: compaction event received", {
               session_id: event.data.sessionID,
@@ -301,6 +309,7 @@ const OpenCodeCortexPlugin: Plugin = {
       pauseDream();
       await dreaming;
       await queue.close();
+      await registration?.dispose().catch(() => {});
       await Promise.all(metrics);
       controller.abort();
       injectionCache.clearAll();

@@ -589,7 +589,7 @@ ${requiredString(input.content, "content")}`);
     next: ExtractionCursor,
     at: number | null,
     items: AutoMutation[]
-  ): Promise<{ added: number; updated: number; skipped: number; conflicts: number; duplicates: number } | null> {
+  ): Promise<{ added: number; updated: number; skipped: number; conflicts: number; duplicates: number; lastTitle?: string } | null> {
     await this.ready();
     const result = { added: 0, updated: 0, skipped: 0, conflicts: 0, duplicates: 0 };
     const prepared: Array<{ input: AutoMutation; vector: Float32Array }> = [];
@@ -623,6 +623,7 @@ ${requiredString(input.content, "content")}`);
           if (input.action === "add") {
             await service.add(input, "auto", vector, input);
             result.added++;
+            Object.assign(result, { lastTitle: input.title });
           } else {
             await service.update(input, "auto", vector, input);
             result.updated++;

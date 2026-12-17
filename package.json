@@ -6,6 +6,7 @@
   "main": "dist/plugin.js",
   "types": "dist/plugin.d.ts",
   "exports": {
+    "./tui": { "import": "./dist/tui.js", "types": "./dist/tui.d.ts" },
     ".": {
       "import": "./dist/plugin.js",
       "types": "./dist/plugin.d.ts"

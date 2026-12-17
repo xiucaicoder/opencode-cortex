@@ -1,4 +1,4 @@
-import { procedures, reconcileProcedures, type SessionPart } from "./procedure.js";
+import { readbackEvidence, procedures, reconcileProcedures, type SessionPart } from "./procedure.js";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CortexConfig } from "./config.js";
@@ -31,6 +31,8 @@ export interface ExtractMessage {
   role: "user" | "assistant";
   text: string;
   created: number;
+  readback?: string[];
+  actions?: string[];
 }
 
 export interface ExtractItem {
@@ -68,6 +70,9 @@ export type ExtractionOutcome = {
   hasMore?: boolean;
   retryAt?: number;
   duplicates?: number;
+  lastTitle?: string;
+  candidates?: number;
+  rejected?: Record<string, number>;
 };
 
 export function toExtractMessages(messages: RawSessionMessage[]): ExtractMessage[] {
@@ -166,7 +171,7 @@ function buildIncrement(
     const redacted = redact(message.text);
     const offset = i === previous && cursor.offset < redacted.length ? cursor.offset : 0;
     const index = fragments.length + 1;
-    const encode = (text: string) => JSON.stringify({ index, role: message.role, text });
+    const encode = (text: string) => JSON.stringify({ index, role: message.role, text, actions: message.actions, readback: message.readback });
     const budget = limits.maxInputChars - inputChars - (lines.length ? 1 : 0);
     const remaining = redacted.slice(offset);
     const available = message.role === "assistant" && remaining.length > limits.maxAssistantChars
@@ -521,10 +526,14 @@ async function groundItems(
         reject(evidence.role !== "user" ? "evidence_role" : !userCompatible ? "evidence_incompatible" : "evidence_quote");
         continue;
       }
-      // Only the adjacent reply can adopt this assistant conclusion.
+      // Independent readback may support a new tentative pitfall, never an update.
       const reply = messages[messages.indexOf(evidence) + 1];
-      if (evidence.role !== "assistant" || reply?.role !== "user" ||
-          !explicitAdoption(reply.text) || /可能|猜测|推测|尚未确认|待验证|[？?]/u.test(evidence.text)) {
+      const adopted = reply?.role === "user" && explicitAdoption(reply.text);
+      const verified = item.action === "add" && item.category === "pitfall" &&
+        confidence === "tentative" && evidence_quote && evidence.text.includes(evidence_quote) &&
+        evidence.readback?.some(field => item.content.includes(field) && evidence_quote.includes(field)) &&
+        !(reply?.role === "user" && /不对|没生效|未生效|失败|回滚|错误|没解决|不行/.test(reply.text));
+      if (evidence.role !== "assistant" || (!adopted && !verified) || /可能|猜测|推测|尚未确认|待验证|[？?]/u.test(evidence.text)) {
         reject("not_adopted");
         continue;
       }
@@ -659,6 +668,15 @@ export async function runAutoExtraction(
     };
 
     const allMessages = toExtractMessages(rawMessages);
+    if (!config.autoExtract.verifyEnabled && config.tentative.enabled) {
+      const summaries = new Map<string, string[]>();
+      const proofs = readbackEvidence(rawMessages, config.blockedPatterns, summaries);
+      for (const message of allMessages) {
+        message.actions = summaries.get(message.id);
+        const fields = proofs.get(message.id);
+        if (fields) message.readback = fields;
+      }
+    }
     let fallbackAfter: number | null = null;
     if (cursor.messageId !== null && !allMessages.some((message) => message.id === cursor.messageId)) {
       // The watermark message is gone (for example after compaction). Fall
@@ -694,7 +712,8 @@ export async function runAutoExtraction(
     // minimum. Skip the success cooldown until the backlog is drained.
     const hasBacklog = cursor.messageId !== null && state.last_extracted_at === null;
     const completedAt = increment.hasMore ? null : now;
-    if (increment.userCount === 0) {
+    const hasProof = increment.messages.some(m => m.readback?.length);
+    if (!hasProof && increment.userCount === 0) {
       // Assistant-only material cannot substantiate a new memory.
       const applied = await deps.service.applyExtractionBatch(
         sessionID, cursor, increment.next, increment.hasMore ? null : state.last_extracted_at, []
@@ -705,9 +724,9 @@ export async function runAutoExtraction(
     if (increment.next.offset && increment.next.messageId) userIds.delete(increment.next.messageId);
     const verified = config.autoExtract.verifyEnabled ? [] :
       procedures(rawMessages, userIds, sessionID, config.blockedPatterns);
-    const short = !increment.hasMore && !hasBacklog && increment.totalChars < config.autoExtract.minInputChars;
+    const short = !hasProof && !increment.hasMore && !hasBacklog && increment.totalChars < config.autoExtract.minInputChars;
     if (!increment.hasMore && !hasBacklog && (
-      increment.userCount < config.autoExtract.minNewMessages ||
+      (!hasProof && increment.userCount < config.autoExtract.minNewMessages) ||
       (!verified.length && short)
     )) {
       return { status: "skipped", reason: "too_short" };
@@ -731,7 +750,9 @@ export async function runAutoExtraction(
         stageMs[`${stage}_ms`] = Date.now() - start;
       }
     };
+    let candidates = 0;
     const diag = (): Record<string, unknown> => ({
+      session_id: sessionID, candidates,
       ...(Object.keys(stageMs).length > 0 ? { stages: stageMs } : {}),
       ...(Object.keys(rejected).length > 0 ? { rejected } : {}),
     });
@@ -788,6 +809,7 @@ export async function runAutoExtraction(
       return await failBatch("parse", error);
     }
 
+    candidates = parsed.items.length + parsed.skipped + verified.length;
     const turnFiles = collectTurnFiles(rawMessages, deps.service.projectRoot, config.blockedPatterns);
     let grounded: { items: AutoMutation[]; rejected: Record<string, number> };
     try {
@@ -798,6 +820,7 @@ export async function runAutoExtraction(
       return await failBatch("verify", error);
     }
     rejected = grounded.rejected;
+    if (parsed.skipped) rejected.parse = parsed.skipped;
     const recipes = reconcileProcedures(verified, oldMemories);
     const items = [...recipes, ...grounded.items.filter(item =>
       !recipes.some(recipe => recipe.title === item.title || (recipe.id && recipe.id === item.id))
@@ -819,9 +842,12 @@ export async function runAutoExtraction(
       if (!applied) return { status: "skipped", reason: "progress_changed" };
       const { added, updated, conflicts } = applied;
       const skippedItems = skipped + applied.skipped;
+      if (applied.duplicates) rejected.duplicate = applied.duplicates;
+      if (applied.skipped > applied.duplicates) rejected.write = applied.skipped - applied.duplicates;
+      if (conflicts) rejected.conflict = conflicts;
       await deps.service.archiveStaleTentative(now).catch(() => {});
       log("auto extraction: finished", { added, updated, conflicts, skipped: skippedItems, ...diag() });
-      return { status: "ok", added, updated, conflicts, skippedItems, duplicates: applied.duplicates, hasMore: increment.hasMore };
+      return { status: "ok", added, updated, conflicts, skippedItems, duplicates: applied.duplicates, lastTitle: applied.lastTitle, candidates, rejected, hasMore: increment.hasMore };
     } catch (error) {
       return await failBatch("write", error);
     }

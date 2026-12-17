@@ -498,3 +498,70 @@ export function reconcileProcedures(items: AutoMutation[], old: MemoryHit[]): Au
   }
   return result;
 }
+
+// Compare values locally. Only field names leave this function, never tool payloads.
+export function readbackEvidence(messages: RawSessionMessage[], patterns: string[], summaries?: Map<string, string[]>) {
+  const proofs = new Map<string, string[]>();
+  let write: { name: string; input: Fields } | undefined;
+  let fields: string[] = [];
+  let actions: string[] = [];
+  let conclusion: string | undefined;
+  function finish() {
+    if (conclusion && actions.length) summaries?.set(conclusion, actions);
+    actions = [];
+    if (conclusion && fields.length) proofs.set(conclusion, fields);
+    fields = [];
+    write = undefined;
+    conclusion = undefined;
+  }
+  for (const message of messages) {
+    if (message.type === "user") finish();
+    if (message.type !== "assistant") continue;
+    if (message.error) { fields = []; write = undefined; continue; }
+    for (const part of Array.isArray(message.content) ? message.content : []) {
+      if (part.type !== "tool") continue;
+      const prior = write;
+      write = undefined;
+      fields = [];
+      conclusion = undefined;
+      if (!part.name) continue;
+      const name = /^[a-zA-Z][a-zA-Z0-9_.-]{0,47}$/.test(part.name) &&
+        !redactSecrets(part.name, patterns).hits ? part.name : "tool";
+      if (actions.length === 4) actions.shift();
+      actions.push(name + (part.state?.status === "completed" ? ":完成" : ":未完成"));
+      if (part.state?.status !== "completed") continue;
+      const input = object(part.state.input);
+      if (!Array.isArray(part.state.content)) continue;
+      const output = result(part);
+      if (output.length > 64000) continue;
+      const data = json(output);
+      if (data.error || data.isError || data.pending || data.success === false ||
+          /failed|pending|error|rollback/i.test(String(data.status ?? ""))) {
+        actions[actions.length - 1] = name + ":失败";
+        continue;
+      }
+      const keys = Object.keys(input);
+      if (!keys.length || keys.some(k => !["boolean","number","string"].includes(typeof input[k]) || input[k] === "")) continue;
+      const row = data.data ? object(data.data) : data;
+      if (prior && prior.name !== part.name && keys.every(k =>
+          Object.hasOwn(prior.input,k) && prior.input[k] === input[k] && row[k] === input[k])) {
+        const changed = Object.keys(prior.input).filter(k => !Object.hasOwn(input,k));
+        if (changed.length && changed.every(k => row[k] === prior.input[k] &&
+            !/^(success|status|error|pending|affectedRows|isError)$/i.test(k))) {
+          fields = changed.filter(k => /^[a-zA-Z_][\w.-]{1,39}$/.test(k) &&
+            !/password|token|secret|credential|api.?key/i.test(k) && !redactSecrets(k,patterns).hits).slice(0,4);
+          continue;
+        }
+      }
+      const mutation = /(?:^|[_.-])(set|update|write|save|patch|change|apply|modify|put|edit)(?:[_.-]|$)/i;
+      if (((data.success === true && mutation.test(part.name)) || data.affectedRows === 1) &&
+          (data.affectedRows === undefined || data.affectedRows === 1) && keys.length >= 2)
+        write = { name: part.name, input };
+    }
+    const text = Array.isArray(message.content)
+      ? message.content.filter(p => p.type === "text").map(p => p.text).join(" ") : message.text;
+    if (text?.trim()) conclusion = NEGATIVE_TEXT_RE.test(text) ? undefined : message.id;
+  }
+  finish();
+  return proofs;
+}

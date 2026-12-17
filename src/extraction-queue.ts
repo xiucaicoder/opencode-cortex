@@ -1,3 +1,4 @@
+import type { Activities } from "./activity.js";
 import { randomUUID } from "node:crypto";
 import type { CortexConfig } from "./config.js";
 import { failureBackoffMs, type ExtractionOutcome } from "./extraction.js";
@@ -15,22 +16,28 @@ export class ExtractionQueue {
   constructor(
     private store: MemoryStore,
     private config: CortexConfig["autoExtract"],
-    private run: (job: ExtractionJob) => Promise<ExtractionOutcome>
+    private run: (job: ExtractionJob) => Promise<ExtractionOutcome>,
+    private activity?: Activities
   ) {}
 
   async restore(): Promise<void> {
     if (!this.config.enabled) return;
-    for (const job of await this.store.pendingJobs()) this.jobs.set(job.session_id, job);
+    for (const job of await this.store.pendingJobs()) {
+      this.jobs.set(job.session_id, job);
+      this.activity?.set(job.session_id, job.retries ? "等待重试" : "等待提取", job.due);
+    }
     this.arm();
   }
 
   pause(id: string): void {
     this.jobs.delete(id);
+    this.activity?.set(id, "对话中");
     this.arm();
   }
 
   async remove(id: string): Promise<void> {
     this.pause(id);
+    this.activity?.remove(id);
     await this.store.removeJob(id);
   }
 
@@ -39,6 +46,7 @@ export class ExtractionQueue {
     const job = { session_id: id, token: randomUUID(), model, retries: 0,
       due: Date.now() + this.config.debounceSeconds * 1000 };
     this.jobs.set(id, job);
+    this.activity?.set(id, "等待提取", job.due);
     try {
       await this.store.enqueue(job);
     } finally {
@@ -55,6 +63,8 @@ export class ExtractionQueue {
       this.worker = this.process(job).catch(() => {
         log("extraction queue storage failure");
         job.due = Date.now() + 60_000;
+        if (this.jobs.get(job.session_id) === job)
+          this.activity?.finish(job.session_id, { status: "failed", reason: "storage" }, job.due);
       }).finally(() => {
         this.worker = undefined;
         this.arm();
@@ -65,6 +75,7 @@ export class ExtractionQueue {
 
   private async process(job: ExtractionJob): Promise<void> {
     const id = job.session_id;
+    this.activity?.set(id, "正在提取");
     let result: ExtractionOutcome;
     try {
       result = await this.run(job);
@@ -89,6 +100,7 @@ export class ExtractionQueue {
         log("extraction retries exhausted", { session_id: id, reason: result.reason });
       }
     }
+    this.activity?.finish(id, result, next);
     if (next !== undefined) {
       job.due = next;
       if (await this.store.reschedule(job)) return;
