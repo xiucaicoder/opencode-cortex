@@ -37,7 +37,15 @@ test("only matching scoped readbacks ground an unconfirmed pitfall, never raw to
         },
       });
       expect(outcome.added).toBe(actual ? 1 : 0);
-      if (actual) expect(outcome.lastTitle).toBe("预览环境");
+      expect(outcome.additions).toHaveLength(actual ? 1 : 0);
+      if (actual) {
+        expect(outcome.lastTitle).toBe("预览环境");
+        const activity = new Activities(true);
+        activity.finish("case", outcome);
+        expect(activity.history("case").added[0]).toMatchObject({
+          id: (await runtime.service.listActive())[0]!.id, content: quote, title: "预览环境",
+        });
+      }
       else expect(outcome.rejected?.not_adopted).toBe(1);
     }
     expect((await runtime.service.listActive())[0]?.tentative).toBe(true);
@@ -61,7 +69,7 @@ test("sidebar stays quiet while details keep timing and titles isolated per sess
   expect(sidebarLine(a.get("a"))).toBe("待整理");
   expect(activityLine(a.get("a"), 1000)).toBe("等待提取 60s");
   expect(activityLine(a.get("a"), 31000)).toBe("等待提取 30s");
-  a.recall("b", 3);
+  a.recall("b", Array(3).fill({ id: "demo", title: "预览", content: "内容" }), "用户提问");
   expect(a.get("a").recalled).toBe(0);
   expect(sidebarLine(a.set("a", "正在提取"))).toBe("整理中");
   a.finish("a", { status: "ok", added: 1, updated: 1, lastTitle: "预览" });
@@ -157,3 +165,17 @@ for (const [label, name, output, text, reply, expected] of [
     } finally { await r.cleanup(); }
   });
 }
+
+test("session history stays isolated, bounded and out of polling responses", () => {
+  const activity = new Activities(true);
+  for (let i = 0; i < 102; i++) {
+    activity.recall("first", [{ id: String(i), title: "测试", content: "实际注入内容" }], "用户提问");
+  }
+  expect(activity.get("first").recalled).toBe(102);
+  expect(JSON.stringify(activity.get("first"))).not.toContain("实际注入内容");
+  expect(activity.history("first").recalled).toHaveLength(100);
+  expect(activity.history("first").recalled[0]).toMatchObject({ id: "101", trigger: "用户提问" });
+  expect(activity.history("second").recalled).toHaveLength(0);
+  activity.remove("first");
+  expect(activity.history("first").recalled).toHaveLength(0);
+});

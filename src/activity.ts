@@ -2,16 +2,22 @@ import type { ExtractionOutcome } from "./extraction.js";
 
 export const activityRpc = {
   id: "opencode-cortex.activity.v1",
-  methods: { manage: { input: { type: "string" }, output: { type: "string" } }, read: { input: { type: "string" }, output: { type: "string" } } },
+  methods: { history: { input: { type: "string" }, output: { type: "string" } }, manage: { input: { type: "string" }, output: { type: "string" } }, read: { input: { type: "string" }, output: { type: "string" } } },
   events: {},
 } as const;
 
+export type Snapshot = { id: string; title: string; content: string };
+export type SessionEntry = Snapshot & { at: number; trigger: string };
+export type SessionHistory = { recalled: SessionEntry[]; added: SessionEntry[] };
+
 export type Activity = {
+  total?: number;
   phase: string; due: number; recalled: number; added: number; updated: number;
   title: string; detail: string;
 };
 
 export class Activities {
+  private events = new Map<string, SessionHistory>();
   private sessions = new Map<string, Activity>();
   constructor(private enabled: boolean) {}
 
@@ -21,7 +27,20 @@ export class Activities {
       added: 0, updated: 0, title: "", detail: "",
     };
   }
-  remove(id: string) { this.sessions.delete(id); }
+  remove(id: string) { this.sessions.delete(id); this.events.delete(id); }
+
+  history(id: string): SessionHistory {
+    return this.events.get(id) ?? { recalled: [], added: [] };
+  }
+
+  private record(id: string, kind: keyof SessionHistory, items: Snapshot[], trigger: string) {
+    if (!items.length) return;
+    const events = this.history(id);
+    const at = Date.now();
+    events[kind].unshift(...items.map(item => ({ ...item, at, trigger })));
+    events[kind].splice(100);
+    this.events.set(id, events);
+  }
 
   set(id: string, phase: string, due = 0) {
     const state = this.get(id);
@@ -29,11 +48,14 @@ export class Activities {
     this.sessions.set(id, state);
     return state;
   }
-  recall(id: string, hits: number) {
+  recall(id: string, items: Snapshot[], trigger: string) {
+    this.record(id, "recalled", items, trigger);
+    const hits = items.length;
     this.set(id, "已召回 " + hits + " 条").recalled += hits;
   }
   finish(id: string, result: ExtractionOutcome, retryAt?: number) {
     const s = this.set(id, "本轮无需记录");
+    this.record(id, "added", result.additions ?? [], "自动提取");
     s.added += result.added ?? 0;
     s.updated += result.updated ?? 0;
     if (result.lastTitle) s.title = result.lastTitle;

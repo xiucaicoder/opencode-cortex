@@ -1,3 +1,4 @@
+import type { Snapshot } from "./activity.js";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type { CortexConfig } from "./config.js";
@@ -589,9 +590,10 @@ ${requiredString(input.content, "content")}`);
     next: ExtractionCursor,
     at: number | null,
     items: AutoMutation[]
-  ): Promise<{ added: number; updated: number; skipped: number; conflicts: number; duplicates: number; lastTitle?: string } | null> {
+  ): Promise<{ added: number; updated: number; skipped: number; conflicts: number; duplicates: number; additions: Snapshot[]; lastTitle?: string } | null> {
     await this.ready();
-    const result = { added: 0, updated: 0, skipped: 0, conflicts: 0, duplicates: 0 };
+
+    let skipped = 0;
     const prepared: Array<{ input: AutoMutation; vector: Float32Array }> = [];
     for (const input of items) {
       try {
@@ -610,7 +612,7 @@ ${requiredString(input.content, "content")}`);
         prepared.push({ input, vector });
       } catch (error) {
         if (!isRejectedAutoItem(error)) throw error;
-        result.skipped++;
+        skipped++;
         log("auto extraction: item skipped", { code: error.code, action: input.action });
       }
     }
@@ -618,10 +620,12 @@ ${requiredString(input.content, "content")}`);
     return this.store.inTransaction(async (store) => {
       if (!matchesCursor(await store.getSessionState(sessionID), cursor)) return null;
       const service = new MemoryService(this.config, this.project, store, this.embedder);
+      const result = { added: 0, updated: 0, skipped, conflicts: 0, duplicates: 0, additions: [] as Snapshot[] };
       for (const { input, vector } of prepared) {
         try {
           if (input.action === "add") {
-            await service.add(input, "auto", vector, input);
+            const saved = await service.add(input, "auto", vector, input);
+            result.additions.push({ id: saved.id, title: input.title, content: input.content });
             result.added++;
             Object.assign(result, { lastTitle: input.title });
           } else {

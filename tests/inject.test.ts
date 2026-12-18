@@ -248,9 +248,12 @@ describe("memory context injection", () => {
       const messages: ContextMessageLike[] = [
         { id: "u1", role: "user", content: [{ type: "text", text: "请检查订单核心业务规则" }] },
       ];
+      const injected: string[] = [];
       // Budget fits header + footer + first line (~140 chars), truncating the second memory.
       await applyAutoRecallToMessages({
         sessionID: "s-trunc",
+        onUserRecall: ({ entries }) => injected.push(...entries.map(e => e.content)),
+        onActionRecall: ({ entries }) => injected.push(...entries.map(e => e.content)),
         messages,
         service: runtime.service,
         turnRecallCache: cache,
@@ -262,6 +265,8 @@ describe("memory context injection", () => {
       const userBlock = (messages[0]!.content as Array<{ text: string }>)[1]?.text ?? "";
       expect(userBlock).toContain("订单规则一");
       expect(userBlock).not.toContain("订单规则二");
+      expect(injected).toHaveLength(1);
+      expect(userBlock).toContain(injected[0]!);
 
       messages.push(
         {
@@ -278,6 +283,8 @@ describe("memory context injection", () => {
 
       await applyAutoRecallToMessages({
         sessionID: "s-trunc",
+        onUserRecall: ({ entries }) => injected.push(...entries.map(e => e.content)),
+        onActionRecall: ({ entries }) => injected.push(...entries.map(e => e.content)),
         messages,
         service: runtime.service,
         turnRecallCache: cache,
@@ -285,6 +292,8 @@ describe("memory context injection", () => {
         maxChars: 400,
         projectRoot: "/tmp/proj",
       });
+      expect(injected).toHaveLength(2);
+      expect(injected[1]).toContain("订单规则二");
 
       const toolText = ((messages[2]!.content as Array<{ result: { value: string } }>)[0]!).result.value;
       expect(toolText).toContain("订单规则二");

@@ -5,7 +5,7 @@ import type { Plugin } from "@opencode/plugin/tui";
 import { createElement, insert, setProp } from "@opentui/solid";
 // @ts-ignore optional host peer
 import { createSignal, onCleanup, createEffect } from "solid-js";
-import { sidebarLine, activityRpc, type Activity } from "./activity.js";
+import { sidebarLine, activityRpc, type Activity, type SessionHistory } from "./activity.js";
 
 const plugin: Plugin.Definition = {
   id: "opencode-cortex:tui",
@@ -17,10 +17,33 @@ const plugin: Plugin.Definition = {
       return JSON.parse(String(raw));
     }
     let opened = false;
-    async function open(id?: string) {
+    async function open(id?: string, kind?: keyof SessionHistory) {
       if (opened) return;
       opened = true;
       try {
+        if (id && kind) {
+          const raw = await client.history(id, { location: ctx.location, signal: AbortSignal.timeout(3000) });
+          const items = (JSON.parse(String(raw)) as SessionHistory)[kind];
+          const title = kind === "recalled" ? "本次会话召回" : "本次会话新增";
+          const dialog = ctx.ui.dialog;
+          if (!items.length) return await dialog.alert({ title, message: "当前会话暂无记录" });
+          while (true) {
+            const selected = await dialog.select({
+              title: title + " · 最近 " + items.length + " 条",
+              placeholder: "搜索标题或内容",
+              options: items.map((item, i) => ({
+                title: item.title, value: i, description: item.trigger,
+                footer: new Date(item.at).toLocaleTimeString("zh-CN", { hour12: false }),
+              })),
+              search: (q, rows) => rows.filter(row =>
+                (row.title + " " + items[row.value]!.content).toLowerCase().includes(q.trim().toLowerCase())),
+            });
+            if (selected === undefined) return;
+            const entry = items[selected]!;
+            await dialog.alert({ title: entry.title, message: entry.trigger + " · " +
+              new Date(entry.at).toLocaleString("zh-CN") + "\n\n" + entry.content });
+          }
+        }
         await openManager(ctx.ui.dialog, async (action, args) => {
           const raw = await client.manage(JSON.stringify({ action, ...args }), { location: ctx.location });
           const response = JSON.parse(String(raw));
@@ -39,24 +62,63 @@ const plugin: Plugin.Definition = {
       },
     }] }));
     return ctx.ui.slot({ append: "sidebar.content", render: props => {
-      const node = createElement("text");
-      const [hover, setHover] = createSignal(false);
-      setProp(node, "onMouseOver", () => setHover(true));
-      setProp(node, "onMouseOut", () => setHover(false));
-      setProp(node, "onMouseUp", (e: { button: number }) => { if (e.button === 0) void open(props.sessionID); });
-      createEffect(() => setProp(node, "fg", (hover() ? ctx.theme.text.base : ctx.theme.text.muted)
-        ?? ctx.theme.text.subdued ?? ctx.theme.text.base ?? ctx.theme.text.default));
-      const [line, setLine] = createSignal("");
-      insert(node, line);
+      const node = createElement("box");
+      setProp(node, "flexDirection", "column");
+      setProp(node, "width", "100%");
+      const [state, setState] = createSignal(undefined as Activity | null | undefined);
+      const status = () => {
+        const s = state();
+        if (!s) return s === null ? "异常" : "加载中";
+        const label = sidebarLine(s);
+        return label.startsWith("已") ? "就绪" : label;
+      };
+      const base = () => ctx.theme.text.base ?? ctx.theme.text.default;
+      const muted = () => ctx.theme.text.muted ?? ctx.theme.text.subdued ?? base();
+      function row(kind?: keyof SessionHistory) {
+        const line = createElement("box");
+        const [hover, setHover] = createSignal(false);
+        setProp(line, "flexDirection", "row");
+        setProp(line, "width", "100%");
+        setProp(line, "onMouseOver", () => setHover(true));
+        setProp(line, "onMouseOut", () => setHover(false));
+        setProp(line, "onMouseUp", (e: { button: number }) => {
+          if (e.button === 0) void open(props.sessionID, kind);
+        });
+        insert(node, line);
+        return (value: string | (() => string), grow = false, color?: () => unknown, bold = false) => {
+          const text = createElement("text");
+          if (grow) setProp(text, "flexGrow", 1);
+          if (bold) setProp(text, "attributes", 1);
+          createEffect(() => setProp(text, "fg", color ? color() : hover() ? base() : muted()));
+          insert(text, value);
+          insert(line, text);
+        };
+      }
+      row()("Memory", true, base, true);
+      const info = row();
+      info("● ", false, () => {
+        const colors = ctx.theme.text.feedback;
+        const label = status();
+        if (label === "异常") return colors?.error?.base ?? base();
+        if (label === "整理中" || label === "待整理") return colors?.warning?.base ?? muted();
+        return label === "就绪" ? colors?.success?.base ?? base() : muted();
+      });
+      info(status, true);
+      info(() => state()?.total === undefined ? "—" : state().total + " 条");
+      for (const kind of ["recalled", "added"] as const) {
+        const item = row(kind);
+        item(kind === "recalled" ? "  本次会话召回" : "  本次会话新增", true);
+        item(() => state() ? state()[kind] + " 条" : "—");
+      }
       createEffect(() => {
         const id = props.sessionID;
         let stopped = false;
         let timer: ReturnType<typeof setTimeout>;
-        setLine("");
+        setState(undefined);
         async function refresh() {
-          const state = await read(id).catch(() => null);
+          const next = await read(id).catch(() => null);
           if (stopped) return;
-          setLine("记忆 · " + (state ? sidebarLine(state) : "异常"));
+          setState(next);
           timer = setTimeout(refresh, 3000);
         }
         void refresh();

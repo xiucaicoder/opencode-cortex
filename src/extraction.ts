@@ -1,3 +1,4 @@
+import type { Snapshot } from "./activity.js";
 import { supportsConclusion, type ToolSupport, readbackEvidence, procedures, reconcileProcedures, type SessionPart } from "./procedure.js";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -72,6 +73,7 @@ export type ExtractionOutcome = {
   retryAt?: number;
   duplicates?: number;
   lastTitle?: string;
+  additions?: Snapshot[];
   candidates?: number;
   rejected?: Record<string, number>;
 };
@@ -859,7 +861,7 @@ export async function runAutoExtraction(
       if (conflicts) rejected.conflict = conflicts;
       await deps.service.archiveStaleTentative(now).catch(() => {});
       log("auto extraction: finished", { added, updated, conflicts, skipped: skippedItems, ...diag() });
-      return { status: "ok", added, updated, conflicts, skippedItems, duplicates: applied.duplicates, lastTitle: applied.lastTitle, candidates, rejected, hasMore: increment.hasMore };
+      return { status: "ok", added, updated, conflicts, skippedItems, duplicates: applied.duplicates, lastTitle: applied.lastTitle, additions: applied.additions, candidates, rejected, hasMore: increment.hasMore };
     } catch (error) {
       return await failBatch("write", error);
     }

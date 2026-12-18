@@ -1,3 +1,4 @@
+import type { Snapshot } from "./activity.js";
 import type { ConflictSummary, MemoryHit, TitleEntry } from "./memory-service.js";
 
 export const INJECTION_PREFIX =
@@ -20,8 +21,9 @@ function sourceBadge(hit: Pick<MemoryHit, "source" | "tentative">): string {
 export function formatAutoRecallBlock(
   hits: MemoryHit[],
   maxChars = 1200
-): { block: string; includedIds: string[] } {
-  if (hits.length === 0 || maxChars <= 0) return { block: "", includedIds: [] };
+): { block: string; includedIds: string[]; entries: Snapshot[] } {
+  const entries: Snapshot[] = [];
+  if (hits.length === 0 || maxChars <= 0) return { block: "", includedIds: [], entries };
   const header = `<${RECALL_BLOCK_TAG}>\n以下是本轮自动召回的相关项目记忆（仅供参考，[知识库]/[已确认] 优先级高于 [待确认]）：`;
   const footer = `</${RECALL_BLOCK_TAG}>`;
   const lines: string[] = [header];
@@ -37,18 +39,20 @@ export function formatAutoRecallBlock(
     if (lines.length === 1 && used + line.length + 1 > maxChars) {
       const budget = Math.max(40, maxChars - used - 2);
       const clipped = [...line].slice(0, budget).join("");
+      entries.push({ id: hit.id, title, content: `${clipped}…` });
       lines.push(`${clipped}…`);
       includedIds.push(hit.id);
       break;
     }
+    entries.push({ id: hit.id, title, content: line });
     lines.push(line);
     includedIds.push(hit.id);
     used += line.length + 1;
   }
 
-  if (lines.length === 1) return { block: "", includedIds: [] };
+  if (lines.length === 1) return { block: "", includedIds: [], entries };
   lines.push(footer);
-  return { block: lines.join("\n"), includedIds };
+  return { block: lines.join("\n"), includedIds, entries };
 }
 
 export function buildAutoRecallBlock(hits: MemoryHit[], maxChars = 1200): string {
@@ -289,8 +293,8 @@ export async function applyAutoRecallToMessages<T extends ContextMessageLike>(pa
   maxItems: number;
   maxChars: number;
   projectRoot?: string;
-  onUserRecall?: (info: { hits: number; chars: number; hasFileHint: boolean; ms: number; hit: boolean }) => void;
-  onActionRecall?: (info: { hits: number; chars: number; hasFileCue: boolean; hasErrorCue: boolean; ms: number }) => void;
+  onUserRecall?: (info: { entries: Snapshot[]; hits: number; chars: number; hasFileHint: boolean; ms: number; hit: boolean }) => void;
+  onActionRecall?: (info: { entries: Snapshot[]; hits: number; chars: number; hasFileCue: boolean; hasErrorCue: boolean; ms: number }) => void;
 }): Promise<void> {
   const { sessionID, messages, service, turnRecallCache, maxItems, maxChars, projectRoot } = params;
   if (!Array.isArray(messages) || messages.length === 0) return;
@@ -332,7 +336,7 @@ export async function applyAutoRecallToMessages<T extends ContextMessageLike>(pa
     const started = Date.now();
     const fileHint = extractFileHint(userText);
     const hits = await service.searchForAutoRecall(userText, fileHint);
-    const { block, includedIds } = formatAutoRecallBlock(hits, maxChars);
+    const { block, includedIds, entries } = formatAutoRecallBlock(hits, maxChars);
     const ms = Date.now() - started;
     turnRecallCache.set(sessionID, turnKey, block);
     if (block) {
@@ -340,7 +344,7 @@ export async function applyAutoRecallToMessages<T extends ContextMessageLike>(pa
       messages[index] = appendRecallToContextUserMessage(msg, block);
     }
     params.onUserRecall?.({
-      hits: includedIds.length,
+      entries, hits: includedIds.length,
       chars: block.length,
       hasFileHint: Boolean(fileHint),
       ms,
@@ -422,14 +426,14 @@ export async function applyAutoRecallToMessages<T extends ContextMessageLike>(pa
       }
 
       const freshHits = merged.slice(0, Math.max(1, maxItems));
-      const { block, includedIds } = formatAutoRecallBlock(freshHits, maxChars);
+      const { block, includedIds, entries } = formatAutoRecallBlock(freshHits, maxChars);
       const ms = Date.now() - started;
       turnRecallCache.set(sessionID, toolKey, block);
       if (block) {
         turnRecallCache.markSeenMemories(sessionID, includedIds);
         updatedMsg = appendRecallToToolMessage(updatedMsg, p.id, block);
         params.onActionRecall?.({
-          hits: includedIds.length,
+          entries, hits: includedIds.length,
           chars: block.length,
           hasFileCue: Boolean(fileCue),
           hasErrorCue: Boolean(errorCue),

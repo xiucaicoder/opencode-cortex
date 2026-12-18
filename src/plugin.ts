@@ -65,7 +65,8 @@ const OpenCodeCortexPlugin: Plugin = {
     const activity = new Activities(config.autoExtract.enabled);
     const registration = await ctx.rpc?.register?.(activityRpc, {
       manage: async input => managerRequest(runtime, String(input)),
-      read: async id => JSON.stringify(activity.get(String(id))),
+      history: async id => JSON.stringify(activity.history(String(id))),
+      read: async id => JSON.stringify({ ...activity.get(String(id)), total: await runtime.store.countActive() }),
     }).catch(() => { log("activity RPC unavailable"); });
 
     // Session-level system prompt snapshot: frozen for the session lifetime when
@@ -147,10 +148,10 @@ const OpenCodeCortexPlugin: Plugin = {
           maxItems: config.autoRecall.maxItems,
           maxChars: config.autoRecall.maxChars,
           projectRoot: service.projectRoot,
-          onUserRecall: ({ hits, chars, hasFileHint, ms, hit }) => {
+          onUserRecall: ({ entries, hits, chars, hasFileHint, ms, hit }) => {
             recordRecall(hit ? "hit" : "miss", ms);
             if (hit) {
-              activity.recall(event.sessionID, hits);
+              activity.recall(event.sessionID, entries, "用户提问");
               log("memory auto recall", {
                 session_id: event.sessionID,
                 hits,
@@ -160,9 +161,9 @@ const OpenCodeCortexPlugin: Plugin = {
               });
             }
           },
-          onActionRecall: ({ hits, chars, hasFileCue, hasErrorCue, ms }) => {
+          onActionRecall: ({ entries, hits, chars, hasFileCue, hasErrorCue, ms }) => {
             recordRecall("hit", ms);
-            activity.recall(event.sessionID, hits);
+            activity.recall(event.sessionID, entries, hasErrorCue ? (hasFileCue ? "文件与报错" : "工具报错") : "文件操作");
             log("memory action recall", {
               session_id: event.sessionID,
               hits,
