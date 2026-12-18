@@ -1,3 +1,4 @@
+import type { ScriptAttachment } from "./learning.js";
 import type { Snapshot } from "./activity.js";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -440,6 +441,45 @@ export class MemoryService {
     await this.ready();
     const record = await this.store.getById(id);
     return record?.status === "active" ? toHit(record) : undefined;
+  }
+
+  get learningEnabled(): boolean {
+    return this.config.autoExtract.enabled && this.config.tentative.enabled && this.config.toolMutate.enabled &&
+      !this.config.autoCaptureDryRun && !this.config.autoExtract.verifyEnabled && !this.config.toolMutate.verifyEnabled;
+  }
+
+  async learn(input: AutoMutation, script?: ScriptAttachment): Promise<MutateResult> {
+    if (!this.learningEnabled || input.action !== "add" || !input.tentative)
+      throw new MemoryError("learning_disabled", "当前配置不允许主动学习");
+    await this.ready();
+    const title = requiredString(input.title, "title");
+    const content = requiredString(input.content, "content");
+    assertContentLength(content);
+    this.assertNoSecrets({ title, content, related_files: normalizeRelatedFiles(input.related_files), source_ref: input.source_ref });
+    const vector = await this.embed(`${title}\n${content}`);
+    const result = await this.store.inTransaction(async tx => {
+      const service = new MemoryService(this.config, this.project, tx, this.embedder);
+      try {
+        const saved = await service.add(input, "auto", vector, input);
+        await tx.recordActivity("learn", { added: 1 });
+        if (script) await tx.setMeta("script." + saved.id, JSON.stringify(script));
+        return saved;
+      } catch (e) {
+        if (e instanceof MemoryError && e.code === "possible_conflict") return e;
+        throw e;
+      }
+    });
+    if (result instanceof MemoryError) throw result;
+    return result;
+  }
+
+  async script(id: string): Promise<ScriptAttachment> {
+    const item = await this.getActive(id);
+    const raw = item?.title.startsWith("【脚本】") && await this.store.getMeta("script." + id);
+    if (!raw) throw new MemoryError("not_found", "无可用脚本附件");
+    const script = JSON.parse(raw) as ScriptAttachment;
+    this.assertNoSecrets({ title: script.path, content: script.code, related_files: [] });
+    return script;
   }
 
   async mutateVerified(input: VerifiedMutation): Promise<MutateResult> {

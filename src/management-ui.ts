@@ -3,7 +3,7 @@ import { activityLine, type Activity } from "./activity.js";
 import type { Entry, Report, Revision } from "./manager.js";
 
 const categories = { domain_rule: "业务规则", arch_decision: "架构决策", data_constraint: "数据约束", pitfall: "操作与排障" };
-const filters = { active: "当前记忆", tentative: "待确认", conflict: "冲突", archived: "已归档", recalled: "最近召回", ...categories };
+const filters = { active: "当前记忆", experience: "操作经验", script: "脚本", tentative: "待确认", conflict: "冲突", archived: "已归档", recalled: "最近召回", ...categories };
 const options = (labels: Record<string, string>) => Object.entries(labels).map(([value, title]) => ({ value, title }));
 const stamp = (t: number) => new Date(t).toLocaleString("zh-CN", { hour12: false });
 const short = (t: number) => stamp(t).split(" ").pop();
@@ -27,8 +27,8 @@ export function reportText(r: Report, state?: Activity) {
     state && `本会话 · ${activityLine(state)} · 召回 ${state.recalled} 条 · 新增 ${state.added} · 更新 ${state.updated}`,
     state?.title && "最近新增 · " + state.title,
     state?.detail && "最近提取 · " + explain(state.detail),
-    "\n今日自动记忆 · 新增 " + r.added + " · 更新 " + r.updated + " · 召回命中 " + r.hits + " 次 · 提取失败 " + r.failed,
-    d.recent.length > 0 && `从 ${short(d.start)} 起 · 候选 ${d.candidates} → 写入 ${d.written} · 未写入 ${d.candidates - d.written}`,
+    "\n今日自动记忆 · 新增 " + r.added + "（主动学习 " + r.learned + "） · 更新 " + r.updated + " · 召回命中 " + r.hits + " 次 · 提取失败 " + r.failed,
+    d.recent.length > 0 && `后台从 ${short(d.start)} 起 · 候选 ${d.candidates} → 写入 ${d.written} · 未写入 ${d.candidates - d.written}`,
     breakdown && "原因 · " + explain(breakdown),
     "\nDreaming · " + (dream ? stamp(dream.at) + ` · 检查 ${dream.pairs} 对 · 处理 ${dream.changed} 对` : "暂无完成记录"),
     r.enabled ? "下次可执行 · " + next : "当前已停用",
@@ -64,10 +64,18 @@ async function inspect(dialog: Dialog, call: Call, m: Entry) {
   await dialog.alert({ title: m.title, message: detail(m) });
   const actions: Record<string, string> = active ? { edit: "编辑", delete: "归档" } : { unarchive: "取消归档" };
   if (active && m.review_note === "tentative") actions.confirm = "确认暂定记忆";
+  if (active && m.title.startsWith("【脚本】")) actions.script = "查看脚本快照";
   actions.history = "历史版本";
   const action = await dialog.select({ title: m.title, options: options(actions) });
   if (!action) return;
   if (action === "edit") return edit(dialog, call, m);
+  if (action === "script") {
+    const script = await call<{ path: string; code: string }>("script", key);
+    const lines = script.code.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").split("\n");
+    await dialog.select({ title: "只读快照 · " + script.path,
+      options: lines.map((line, i) => ({ title: (i + 1) + "  " + line, value: i })) });
+    return;
+  }
   if (action === "history") {
     const history = await call<Revision[]>("history", key);
     if (!history.length) return dialog.alert({ title: "历史版本", message: "暂无历史版本" });
@@ -89,6 +97,8 @@ export async function openManager(dialog: Dialog, call: Call, read: () => Promis
     const items = await call<Entry[]>("list");
     const rows = items.filter(m => filter === "archived" ? m.status === "archived" :
       m.status === "active" && (filter === "active" || filter === m.category ||
+        (filter === "script" && m.title.startsWith("【脚本】")) ||
+        (filter === "experience" && (m.title.startsWith("【经验】") || (m.category === "pitfall" && !m.title.startsWith("【脚本】")))) ||
         (filter === "tentative" && m.review_note === "tentative") || (filter === "conflict" && m.conflict) ||
         (filter === "recalled" && m.lastRecalledAt)));
     if (filter === "recalled") rows.sort((a,b) => b.lastRecalledAt! - a.lastRecalledAt!);

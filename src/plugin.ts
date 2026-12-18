@@ -1,3 +1,4 @@
+import { LEARN_PROMPT } from "./learning.js";
 import { managerRequest } from "./manager.js";
 import { Activities, activityRpc } from "./activity.js";
 import { dream } from "./dream.js";
@@ -123,6 +124,7 @@ const OpenCodeCortexPlugin: Plugin = {
         });
       }
       try {
+        if (service.learningEnabled) event.system.push({ type: "text", text: LEARN_PROMPT });
         const text = await injectionCache.get(event.sessionID);
         if (text) event.system.push({ type: "text", text });
         if (pendingReinject.delete(event.sessionID)) {
@@ -233,6 +235,9 @@ const OpenCodeCortexPlugin: Plugin = {
       blockedPatterns: config.blockedPatterns,
       // Do not clear session system caches on write: keeps active sessions' prefix cache intact.
       onWrite: () => {},
+      onLearn: (session, entry) => {
+        activity.learned(session, entry);
+      },
       mutateEnabled: config.toolMutate.enabled,
       verifyMutate: config.toolMutate.verifyEnabled,
     });

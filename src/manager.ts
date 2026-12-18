@@ -43,7 +43,7 @@ async function report({ store, config }: Host) {
   const last = Number(await store.getMeta("dream.last"));
   const dream = JSON.parse(await store.getMeta("dream.summary") ?? "null") as
     { at: number; pairs: number; changed: number } | null;
-  return { added: today.added, updated: today.updated, hits: today.hits, failed: today.failed,
+  return { learned: today.learned, added: today.added, updated: today.updated, hits: today.hits, failed: today.failed,
     daily: await daily(store, now), dream, next: last ? last + 86400000 : 0,
     enabled: config.dreaming && config.autoExtract.enabled && !config.autoCaptureDryRun };
 }
@@ -58,6 +58,7 @@ export async function manage(runtime: Host, data: Record<string, unknown>) {
     const recalls = await store.getRecallStats();
     return (await store.listAll()).map(m => ({ ...m, ...recalls.get(m.id), conflict: conflicts.has(m.id) }));
   }
+  if (action === "script" && typeof id === "string") return service.script(id);
   if (action === "history" && typeof id === "string") return store.listHistory(id);
   if (action === "add" || action === "update") {
     if (typeof title === "string" && typeof category === "string" && typeof content === "string" &&

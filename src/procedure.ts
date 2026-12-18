@@ -556,7 +556,7 @@ export function supportsConclusion(support: ToolSupport, quote: string, content:
 
 // Compare values locally. Only field names leave this function, never tool payloads.
 export function readbackEvidence(messages: RawSessionMessage[], patterns: string[], summaries?: Map<string, string[]>, support?: Map<string, ToolSupport>) {
-  let last: SessionPart | undefined;
+  const recent: SessionPart[] = [];
   let conclusionText = "";
   const proofs = new Map<string, string[]>();
   let write: { name: string; input: Fields } | undefined;
@@ -564,7 +564,8 @@ export function readbackEvidence(messages: RawSessionMessage[], patterns: string
   let actions: string[] = [];
   let conclusion: string | undefined;
   function finish() {
-    if (conclusion && last?.name && support) {
+    for (const last of recent.reverse()) {
+      if (!conclusion || !last.name || !support) break;
       const output = result(last);
       const matched = supportedByTool(last.name, object(last.state?.input), output, json(output), conclusionText);
       if (matched) {
@@ -572,11 +573,12 @@ export function readbackEvidence(messages: RawSessionMessage[], patterns: string
         const input = object(last.state?.input);
         const action = input.action ?? input.operation;
         if (typeof action === "string" && /^[A-Za-z_\p{Script=Han}]{2,24}$/u.test(action) &&
-            conclusionText.includes(action) && !redactSecrets(action, patterns).hits && actions.length)
+            conclusionText.includes(action) && !redactSecrets(action, patterns).hits && actions.length && last === recent[0])
           actions[actions.length - 1] += " 操作=" + action;
+        break;
       }
     }
-    last = undefined;
+    recent.length = 0;
     if (conclusion && actions.length) summaries?.set(conclusion, actions);
     actions = [];
     if (conclusion && fields.length) proofs.set(conclusion, fields);
@@ -587,31 +589,36 @@ export function readbackEvidence(messages: RawSessionMessage[], patterns: string
   for (const message of messages) {
     if (message.type === "user") finish();
     if (message.type !== "assistant") continue;
-    if (message.error) { fields = []; write = undefined; last = undefined; conclusion = undefined; continue; }
+    if (message.error) { fields = []; write = undefined; recent.length = 0; conclusion = undefined; continue; }
     for (const part of Array.isArray(message.content) ? message.content : []) {
       if (part.type !== "tool") continue;
-      last = undefined;
+      if (/^memory_(?:mutate|search)$/.test(part.name ?? "")) continue;
       const prior = write;
       write = undefined;
       fields = [];
       conclusion = undefined;
-      if (!part.name) continue;
+      if (!part.name) { recent.length = 0; continue; }
       const name = /^[a-zA-Z][a-zA-Z0-9_.-]{0,47}$/.test(part.name) &&
         !redactSecrets(part.name, patterns).hits ? part.name : "tool";
       if (actions.length === 4) actions.shift();
       actions.push(name + (part.state?.status === "completed" ? ":完成" : ":未完成"));
-      if (part.state?.status !== "completed") continue;
+      if (part.state?.status !== "completed") { recent.length = 0; continue; }
       const input = object(part.state.input);
-      if (!Array.isArray(part.state.content)) continue;
+      if (!Array.isArray(part.state.content)) { recent.length = 0; continue; }
       const output = result(part);
-      if (output.length > 64000) continue;
+      if (output.length > 64000) { recent.length = 0; continue; }
       const data = json(output);
       if (data.error || data.isError || data.pending || data.success === false ||
           /failed|pending|error|rollback/i.test(String(data.status ?? ""))) {
+        recent.length = 0;
         actions[actions.length - 1] = name + ":失败";
         continue;
       }
-      last = part;
+      // A later read can corroborate an earlier operation. A later write or failure supersedes it.
+      if (!READ_ONLY_TOOL_RE.test(part.name) && input.method !== "GET") recent.length = 0;
+      if (negative.test(output) || CMD_FAILURE_CI_RE.test(output)) recent.length = 0;
+      recent.push(part);
+      if (recent.length > 4) recent.shift();
       const params = Object.keys(input).filter(k => /^[a-zA-Z_][a-zA-Z_]{1,23}$/.test(k) &&
         !/secret|auth|token|pass|key|cookie|credential/i.test(k) && !redactSecrets(k, patterns).hits).slice(0, 3);
       const method = typeof input.method === "string" && /^(GET|PUT|POST|PATCH|DELETE)$/i.test(input.method) ? input.method : "";
@@ -624,7 +631,7 @@ export function readbackEvidence(messages: RawSessionMessage[], patterns: string
       const row = data.data ? object(data.data) : data;
       if (prior && prior.name !== part.name && keys.every(k =>
           Object.hasOwn(prior.input,k) && prior.input[k] === input[k] && row[k] === input[k])) {
-        last = undefined; // A mismatched readback must never fall back to a generic success.
+        recent.length = 0; // A mismatched readback must never fall back to a generic success.
         const changed = Object.keys(prior.input).filter(k => !Object.hasOwn(input,k));
         if (changed.length && changed.every(k => row[k] === prior.input[k] &&
             !/^(success|status|error|pending|affectedRows|isError)$/i.test(k))) {

@@ -1,3 +1,5 @@
+import { learn, type LearnArgs } from "./learning.js";
+import type { Snapshot } from "./activity.js";
 import type { Context } from "@opencode/plugin/promise/plugin";
 import {
   MAX_CONTENT_CHARS,
@@ -16,6 +18,7 @@ interface ToolWriteDeps {
   verify?: VerifyEvidence;
   blockedPatterns: string[];
   onWrite: () => void;
+  onLearn?: (session: string, entry: Snapshot) => void;
   mutateEnabled?: boolean;
   verifyMutate?: boolean;
 }
@@ -23,6 +26,7 @@ interface ToolWriteDeps {
 const SEARCH_INPUT = {
   type: "object",
   properties: {
+    script_id: { type: "string", description: "按记忆 ID 读取脚本快照，仅读取，不运行。与 query 二选一。" },
     query: {
       type: "string",
       description: "按业务含义描述要查找的规则、决策、约束或踩坑；不要只写文件名。",
@@ -38,18 +42,21 @@ const SEARCH_INPUT = {
       description: "当前正在查看或修改的文件路径（可选），命中关联文件的记忆会优先召回。",
     },
   },
-  required: ["query"],
   additionalProperties: false,
 } as const;
 
-const MUTATE_INPUT = {
+const mutationSchema = (enabled: boolean) => ({
   type: "object",
   properties: {
     action: {
       type: "string",
-      enum: ["add", "update", "delete"],
-      description: "add 新增；update 修改既有条目；delete 归档（不物理删除）。",
+      enum: enabled ? ["learn", "add", "update", "delete"] : ["add", "update", "delete"],
+      description: (enabled ? "learn 主动学习；" : "") + "add 手动新增；update 修改；delete 归档。",
     },
+    ...(enabled ? {
+      kind: { type: "string", enum: ["knowledge", "experience", "script"], description: "learn 学习知识、经验或脚本" },
+      script_path: { type: "string", description: "脚本在项目中的路径，必须在本轮先完整写入再成功运行。" },
+    } : {}),
     id: { type: "string", description: "update/delete 必填，来自 memory_search。" },
     version: {
       type: "number",
@@ -64,7 +71,7 @@ const MUTATE_INPUT = {
     },
     content: {
       type: "string",
-      description: `只写结论和原因，最多 ${MAX_CONTENT_CHARS} 字。不要写调试过程、命令或通用技术知识。`,
+      description: `最多 ${MAX_CONTENT_CHARS} 字。记录适用范围、关键步骤、约束、验证结果；脚本注明参数和副作用。不记流水账。`,
     },
     related_files: {
       type: "array",
@@ -73,12 +80,12 @@ const MUTATE_INPUT = {
     },
     evidence_quote: {
       type: "string",
-      description: "当前开发者消息中支持本操作的原话（开启严格核验时必填，否则可选）。",
+      description: "learn 必须引用本轮工具结果原文或用户陈述。严格模式仅允许用户原话。",
     },
   },
   required: ["action"],
   additionalProperties: false,
-} as const;
+} as const);
 
 function errorContent(error: unknown): string {
   if (error instanceof MemoryError) {
@@ -112,9 +119,11 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
       description:
         "检索本项目已沉淀的业务规则、架构决策、数据约束和踩坑记录。在修改业务逻辑、数据结构或状态流转之前，必须先调用本工具确认既有约束，避免只按代码字面实现而违反业务规则。仅返回可用的 active 条目；需要修改或归档时，使用返回的 id 和 version。",
       input: SEARCH_INPUT as unknown as never,
-      execute: async (args: { query?: string; limit?: number; related_file?: string }, context) => {
+      execute: async (args: { script_id?: string; query?: string; limit?: number; related_file?: string }, context) => {
         const started = Date.now();
         try {
+          if (args.script_id) return { content: JSON.stringify(await service.script(args.script_id)) };
+          if (!args.query?.trim()) throw new MemoryError("missing_field", "请提供 query 或 script_id");
           const hits = await service.search(args.query ?? "", args.limit ?? 5, false, args.related_file);
           log("memory search", {
             session_id: context.sessionID,
@@ -135,14 +144,22 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
     if (deps.mutateEnabled === false) return;
     const strictVerify = deps.verifyMutate === true;
 
+    const enabled = service.learningEnabled && !strictVerify;
     editor.add({
       name: "memory_mutate",
       options: { codemode: true, pinned: true },
       description:
-        `手动写入/更新/归档项目记忆。日常记忆由插件后台自动提取，仅在开发者显式要求“记住/更新/删除”某条规则、决策、约束或系统踩坑时调用。修改或删除已有条目之前先调用 memory_search 获取 id 和 version。content 最多 ${MAX_CONTENT_CHARS} 字，category 必须是四类之一。`,
-      input: MUTATE_INPUT as unknown as never,
-      execute: async (args: MutateInput & { evidence_quote?: string }, context) => {
+        "手动写入/更新/归档项目记忆。add/update/delete 仅限用户明确要求，修改前先查版本。" +
+        (enabled ? "任务收尾时主动评估复用价值，调用 learn 新增暂定知识、经验或脚本。不得把未验证的方案当作成功经验。" : ""),
+      input: mutationSchema(enabled) as unknown as never,
+      execute: async (args: (MutateInput & { evidence_quote?: string }) | LearnArgs, context) => {
         try {
+          if (args.action === "learn") {
+            if (!enabled) throw new MemoryError("learning_disabled", "主动学习已关闭");
+            const { result, entry } = await learn(service, args, await deps.getMessages(context.sessionID), context, deps.blockedPatterns);
+            deps.onLearn?.(context.sessionID, entry);
+            return { content: JSON.stringify({ ...result, tentative: true }) };
+          }
           const { action, id, version, title, category, content, related_files } = args;
           if (action !== "add" && action !== "update" && action !== "delete") {
             throw new MemoryError("invalid_action", "未知记忆操作");

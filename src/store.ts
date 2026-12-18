@@ -721,7 +721,7 @@ export class MemoryStore {
     else await db.run("DELETE FROM extraction_queue WHERE session_id=?", id);
   }
 
-  async recordActivity(kind: "ok" | "failed" | "hit" | "miss" | "recall_error" | "dry",
+  async recordActivity(kind: "learn" | "ok" | "failed" | "hit" | "miss" | "recall_error" | "dry",
     values: { added?: number; updated?: number; skippedItems?: number; duplicates?: number; ms?: number } = {},
     at = Date.now()): Promise<void> {
     const db = await this.query();
@@ -746,7 +746,7 @@ export class MemoryStore {
     `) as {pending: number; tentative: number};
     return {
       ...current, successful: ok.length, failed: count("failed"), dry: count("dry"),
-      added: sum("added"), updated: sum("updated"), skipped: sum("skipped"), duplicates: sum("duplicates"),
+      learned: count("learn"), added: sum("added") + count("learn"), updated: sum("updated"), skipped: sum("skipped"), duplicates: sum("duplicates"),
       last: ok.reduce((t,r) => Math.max(t, r.at), 0),
       hits: count("hit"), misses: count("miss"), recallErrors: count("recall_error"),
       mean: recalls.length ? Math.round(recalls.reduce((n,r) => n + r.ms, 0) / recalls.length) : null,

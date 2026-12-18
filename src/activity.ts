@@ -53,6 +53,12 @@ export class Activities {
     const hits = items.length;
     this.set(id, "已召回 " + hits + " 条").recalled += hits;
   }
+  learned(id: string, entry: Snapshot) {
+    this.record(id, "added", [entry], "主动学习");
+    const s = this.set(id, "已记住 1 条");
+    s.added++;
+    s.title = entry.title;
+  }
   finish(id: string, result: ExtractionOutcome, retryAt?: number) {
     const s = this.set(id, "本轮无需记录");
     this.record(id, "added", result.additions ?? [], "自动提取");
