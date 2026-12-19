@@ -2,13 +2,13 @@ import type { Plugin } from "@opencode/plugin/tui";
 import { activityLine, type Activity } from "./activity.js";
 import type { Entry, Report, Revision } from "./manager.js";
 
-const categories = { domain_rule: "业务规则", arch_decision: "架构决策", data_constraint: "数据约束", pitfall: "操作与排障" };
-const filters = { active: "当前记忆", experience: "操作经验", script: "脚本", tentative: "待确认", conflict: "冲突", archived: "已归档", recalled: "最近召回", ...categories };
-const options = (labels: Record<string, string>) => Object.entries(labels).map(([value, title]) => ({ value, title }));
-const stamp = (t: number) => new Date(t).toLocaleString("zh-CN", { hour12: false });
+export const categories = { domain_rule: "业务规则", arch_decision: "架构决策", data_constraint: "数据约束", pitfall: "操作与排障" };
+export const filters = { active: "当前记忆", experience: "操作经验", script: "脚本", tentative: "待确认", conflict: "冲突", archived: "已归档", recalled: "最近召回", ...categories };
+export const options = (labels: Record<string, string>) => Object.entries(labels).map(([value, title]) => ({ value, title }));
+export const stamp = (t: number) => new Date(t).toLocaleString("zh-CN", { hour12: false });
 const short = (t: number) => stamp(t).split(" ").pop();
 type Dialog = Plugin.Context["ui"]["dialog"];
-type Call = <T>(action: string, args?: object) => Promise<T>;
+export type Call = <T>(action: string, args?: object) => Promise<T>;
 
 const reasons: Record<string, string> = {
   not_adopted: "未获确认且证据不足", evidence_incompatible: "证据不符", uncertain_user: "用户表述不确定",
@@ -44,7 +44,7 @@ function detail(m: Entry | Revision) {
     "lastRecalledAt" in m && m.lastRecalledAt ? "最近召回 " + stamp(m.lastRecalledAt) + " · " + m.recallCount + " 次" : ""].join("\n");
 }
 
-async function edit(dialog: Dialog, call: Call, m?: Entry) {
+export async function edit(dialog: Dialog, call: Call, m?: Entry) {
   const title = await dialog.prompt({ title: "记忆标题", value: m?.title });
   if (!title?.trim()) return;
   const category = await dialog.select({ title: "分类", current: m?.category, options: options(categories) });
@@ -58,15 +58,14 @@ async function edit(dialog: Dialog, call: Call, m?: Entry) {
       related_files: files.split(/\r?\n/).map(s => s.trim()).filter(Boolean) });
 }
 
-async function inspect(dialog: Dialog, call: Call, m: Entry) {
+export async function inspect(dialog: Dialog, call: Call, m: Entry, action?: string) {
   const key = { id: m.id, version: m.version };
   const active = m.status === "active";
-  await dialog.alert({ title: m.title, message: detail(m) });
   const actions: Record<string, string> = active ? { edit: "编辑", delete: "归档" } : { unarchive: "取消归档" };
   if (active && m.review_note === "tentative") actions.confirm = "确认暂定记忆";
   if (active && m.title.startsWith("【脚本】")) actions.script = "查看脚本快照";
   actions.history = "历史版本";
-  const action = await dialog.select({ title: m.title, options: options(actions) });
+  action ??= await dialog.select({ title: m.title, options: options(actions) });
   if (!action) return;
   if (action === "edit") return edit(dialog, call, m);
   if (action === "script") {
@@ -90,46 +89,18 @@ async function inspect(dialog: Dialog, call: Call, m: Entry) {
   } else if (await dialog.confirm({ title: actions[action] + "？", message: m.title })) await call(action, key);
 }
 
-export async function openManager(dialog: Dialog, call: Call, read: () => Promise<Activity | undefined>) {
-  let filter: keyof typeof filters = "active";
-  let current: string | undefined;
-  while (true) {
-    const items = await call<Entry[]>("list");
-    const rows = items.filter(m => filter === "archived" ? m.status === "archived" :
-      m.status === "active" && (filter === "active" || filter === m.category ||
+export type Filter = keyof typeof filters;
+
+export function filterEntries(items: Entry[], filter: Filter, query = "") {
+  const q = query.trim().toLowerCase();
+  const rows = items.filter(m => filter === "archived" ? m.status === "archived" :
+    m.status === "active" && (filter === "active" || filter === m.category ||
         (filter === "script" && m.title.startsWith("【脚本】")) ||
         (filter === "experience" && (m.title.startsWith("【经验】") || (m.category === "pitfall" && !m.title.startsWith("【脚本】")))) ||
         (filter === "tentative" && m.review_note === "tentative") || (filter === "conflict" && m.conflict) ||
         (filter === "recalled" && m.lastRecalledAt)));
-    if (filter === "recalled") rows.sort((a,b) => b.lastRecalledAt! - a.lastRecalledAt!);
-    const commands = options({ report: "运行动态", filter: "筛选", add: "新增记忆" });
-    const search = new Map(rows.map(m => [m.id, [m.title, m.content, m.category, m.source, m.source_ref, ...m.related_files].join(" ").toLowerCase()]));
-    const selected = await dialog.select({
-      title: "记忆管理 · " + filters[filter] + " " + rows.length,
-      placeholder: "搜索标题、正文、文件或来源", current,
-      options: [...commands, ...rows.map(m => ({
-        value: m.id, title: m.title, description: categories[m.category],
-        footer: (m.conflict ? "冲突 " : "") + (m.review_note === "tentative" ? "暂定 " : "") +
-          new Date(filter === "recalled" ? m.lastRecalledAt! : m.updated_at).toLocaleDateString("zh-CN"),
-      }))],
-      search: (q, all) => all.filter(o => (search.get(o.value) ?? o.title).includes(q.trim().toLowerCase())),
-    });
-    if (!selected) return;
-    current = selected;
-    try {
-      if (selected === "report") {
-        const r = await call<Report>("report");
-        await dialog.alert({ title: "运行动态", message: reportText(r, await read()) });
-      } else if (selected === "filter") {
-        const choice = await dialog.select({ title: "筛选记忆", current: filter, options: options(filters) });
-        if (choice) { filter = choice as keyof typeof filters; current = undefined; }
-      } else if (selected === "add") await edit(dialog, call);
-      else {
-        const entry = rows.find(m => m.id === selected);
-        if (entry) await inspect(dialog, call, entry);
-      }
-    } catch (e) {
-      await dialog.alert({ title: "操作未完成", message: e instanceof Error ? e.message : "请刷新后重试" });
-    }
-  }
+  if (filter === "recalled") rows.sort((a, b) => b.lastRecalledAt! - a.lastRecalledAt!);
+  return !q ? rows : rows.filter(m =>
+    [m.title, m.content, m.category, categories[m.category], m.source, m.source_ref, ...m.related_files]
+      .join(" ").toLowerCase().includes(q));
 }

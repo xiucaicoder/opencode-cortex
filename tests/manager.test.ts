@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { createTestRuntime } from "./helpers.js";
 import { managerRequest, trackExtraction } from "../src/manager.js";
 import { dream } from "../src/dream.js";
-import { reportText } from "../src/management-ui.js";
+import { reportText, filterEntries, type Filter } from "../src/management-ui.js";
 
 test("native management uses the existing connection, protects versions and retains multiline data", async () => {
   const r = createTestRuntime();
@@ -95,4 +95,27 @@ test("human edits, confirmation and history restore protect manual content", asy
   } finally {
     await r.cleanup();
   }
+});
+
+test("memory browser filters preserve update order, isolate archives and search within a view", async () => {
+  const r = createTestRuntime();
+  try {
+    const entry = { title: "操作流程", content: "先保存\n再发布", related_files: ["src/Demo.ts"], category: "pitfall" };
+    await managerRequest(r, JSON.stringify({ action: "add", ...entry }));
+    const [m] = (await managerRequest(r, '{"action":"list"}').then(JSON.parse)).value;
+    const items = [
+      { ...m, id: "a", lastRecalledAt: 10, review_note: "tentative" },
+      { ...m, id: "b", lastRecalledAt: 20, title: "【脚本】导出", conflict: true },
+      { ...m, id: "c", lastRecalledAt: 30, status: "archived" },
+    ];
+    const ids = (filter: Filter, q?: string) => filterEntries(items, filter, q).map(row => row.id);
+    expect(ids("recalled")).toEqual(["b", "a"]);
+    expect(ids("active", " demo.TS ")).toEqual(["a", "b"]);
+    expect(ids("experience", "再发布")).toEqual(["a"]);
+    expect(ids("script", "导出")).toEqual(["b"]);
+    expect(ids("tentative", "导出")).toEqual([]);
+    expect(ids("conflict")).toEqual(["b"]);
+    expect(ids("archived")).toEqual(["c"]);
+    expect(ids("pitfall")).toEqual(["a", "b"]);
+  } finally { await r.cleanup(); }
 });

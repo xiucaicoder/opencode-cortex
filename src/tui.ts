@@ -1,4 +1,4 @@
-import { openManager } from "./management-ui.js";
+import { memoryPage } from "./memory-page.js";
 import type { Plugin } from "@opencode/plugin/tui";
 // These modules are supplied by OpenCode's TUI runtime, never by the server.
 // @ts-ignore optional host peer
@@ -16,8 +16,22 @@ const plugin: Plugin.Definition = {
       const raw = await client.read(id, { location: ctx.location, signal: AbortSignal.timeout(2500) });
       return JSON.parse(String(raw));
     }
+    const unregister = ctx.ui.router.register({ name: "memory", render: ({ data }) => {
+      const id = data?.sessionID;
+      return memoryPage(ctx, async (action, args) => {
+        const raw = await client.manage(JSON.stringify({ action, ...args }), { location: ctx.location });
+        const response = JSON.parse(String(raw));
+        if (response.error) throw new Error(response.error);
+        return response.value;
+      }, async () => id ? read(id) : undefined, () => ctx.ui.router.navigate(id ? { type: "session", sessionID: id } : { type: "home" }));
+    } });
     let opened = false;
     async function open(id?: string, kind?: keyof SessionHistory) {
+      if (!kind) {
+        const back = ctx.ui.router.current();
+        if (back.type === "plugin" && back.name === "memory") return;
+        return ctx.ui.router.navigate({ type: "plugin", name: "memory", data: { sessionID: id } });
+      }
       if (opened) return;
       opened = true;
       try {
@@ -44,12 +58,6 @@ const plugin: Plugin.Definition = {
               new Date(entry.at).toLocaleString("zh-CN") + "\n\n" + entry.content });
           }
         }
-        await openManager(ctx.ui.dialog, async (action, args) => {
-          const raw = await client.manage(JSON.stringify({ action, ...args }), { location: ctx.location });
-          const response = JSON.parse(String(raw));
-          if (response.error) throw new Error(response.error);
-          return response.value;
-        }, async () => id ? read(id) : undefined);
       } catch {
         await ctx.ui.dialog.alert({ title: "记忆管理", message: "无法读取项目记忆，请检查插件是否已重启" });
       } finally { opened = false; }
@@ -61,7 +69,7 @@ const plugin: Plugin.Definition = {
         return open(route.type === "session" ? route.sessionID : undefined);
       },
     }] }));
-    return ctx.ui.slot({ append: "sidebar.content", render: props => {
+    const removeSidebar = ctx.ui.slot({ append: "sidebar.content", render: props => {
       const node = createElement("box");
       setProp(node, "flexDirection", "column");
       setProp(node, "width", "100%");
@@ -126,6 +134,7 @@ const plugin: Plugin.Definition = {
       });
       return node;
     } });
+    return () => { removeSidebar(); unregister(); };
   },
 };
 export default plugin;
