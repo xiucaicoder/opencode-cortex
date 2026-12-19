@@ -5,7 +5,7 @@ import { createElement, insert, setProp, useTerminalDimensions } from "@opentui/
 import { createSignal, createMemo, batch, onMount } from "solid-js";
 import type { Activity } from "./activity.js";
 import type { Entry, Report } from "./manager.js";
-import { categories, filters, filterEntries, options, stamp, edit, inspect, reportText, type Call, type Filter } from "./management-ui.js";
+import { kinds, listOffset, displayTitle, sourceSession, experienceText, filters, filterEntries, options, stamp, edit, inspect, reportText, type Call, type Filter } from "./management-ui.js";
 
 function element(tag: string, props: Record<string, unknown>, ...children: unknown[]) {
   const node = createElement(tag);
@@ -23,6 +23,7 @@ export function memoryPage(ctx: Plugin.Context, call: Call, read: () => Promise<
   const [filter, setFilter] = createSignal("active" as Filter);
   const [query, setQuery] = createSignal("");
   const [index, setIndex] = createSignal(0);
+  const [offset, setOffset] = createSignal(0);
   const [preview, setPreview] = createSignal(false);
   const [message, setMessage] = createSignal("正在读取记忆…");
   const [busy, setBusy] = createSignal(false);
@@ -39,6 +40,10 @@ export function memoryPage(ctx: Plugin.Context, call: Call, read: () => Promise<
     const id = selected()?.id;
     try {
       const next = await call<Entry[]>("list");
+      for (const entry of next) {
+        const session = sourceSession(entry.source_ref);
+        if (session) entry.sessionTitle = ctx.data.session.get(session)?.title;
+      }
       batch(() => {
         setItems(next);
         setMessage("");
@@ -60,7 +65,7 @@ export function memoryPage(ctx: Plugin.Context, call: Call, read: () => Promise<
   }
   onMount(() => { void run(reload); });
   function choose(value: Filter, q = query()) {
-    batch(() => { setFilter(value); setQuery(q); setIndex(0); setPreview(false); });
+    batch(() => { setFilter(value); setQuery(q); setIndex(0); setOffset(0); setPreview(false); });
   }
   const search = () => run(async () => {
     const q = await dialog.prompt({ title: "搜索标题、正文、文件或来源", value: query() });
@@ -80,7 +85,11 @@ export function memoryPage(ctx: Plugin.Context, call: Call, read: () => Promise<
     if (m && !message()) void run(() => inspect(dialog, call, m, name), true);
   }
   function move(delta: number) {
-    setIndex(Math.max(0, Math.min(rows().length - 1, index() + delta)));
+    const next = Math.max(0, Math.min(rows().length - 1, index() + delta));
+    batch(() => {
+      setOffset(listOffset(offset(), next, rows().length, perPage()));
+      setIndex(next);
+    });
   }
   function enter() {
     if (!selected()) return;
@@ -117,19 +126,19 @@ export function memoryPage(ctx: Plugin.Context, call: Call, read: () => Promise<
     const row = { flexDirection: "row", gap: 1, flexShrink: 0 };
     const space = () => box({ flexGrow: 1 });
     const page = perPage();
-    const start = Math.floor(index() / page) * page;
+    const start = listOffset(offset(), index(), rows().length, page);
     const list: Entry[] = rows();
     const current = selected();
     const sidebar = wide ? box({ width: 20, padding: 1, backgroundColor: panel },
       ...navigation().map(({ key: value, title, count }: { key: Filter; title: string; count: number }) => {
         const active = value === filter();
-        const group = value === "active" ? "项目" : value === "domain_rule" ? "分类" : "";
+        const group = value === "active" ? "内容" : value === "recalled" ? "管理" : "";
         return box({}, group ? text(group, muted, true, { marginTop: value === "active" ? 0 : 1, marginBottom: 1 }) : null,
           box({ ...row, ...click(() => choose(value)), backgroundColor: active ? bg.selection : panel },
             text((active ? "▸ " : "  ") + title, base, active), space(),
             text(String(count), muted)));
       })) : null;
-    const badge = (m: Entry) => m.conflict ? "冲突" : m.review_note === "tentative" ? "待确认" : categories[m.category];
+    const badge = (m: Entry) => kinds[m.kind ?? "knowledge"] + (m.conflict ? " · 冲突" : m.review_note === "tentative" ? " · 待确认" : "");
     const results = box({ width: compact() ? "100%" : "40%", padding: 1, backgroundColor: panel,
       onMouseScroll: (e: { scroll: { direction: string } }) => move(e.scroll.direction === "up" ? -1 : 1) },
       box(row, text(filters[filter() as Filter] + "  " + list.length, base, true), space(),
@@ -141,36 +150,43 @@ export function memoryPage(ctx: Plugin.Context, call: Call, read: () => Promise<
         const at = filter() === "recalled" ? m.lastRecalledAt! : m.updated_at;
         return box({ height: 3, ...click(() => { setIndex(start + i); setPreview(true); }) },
           box({ backgroundColor: active ? bg.selection : panel, paddingX: 1 },
-            text(m.title.replace(/\s+/g, " "), base, active, { height: 1, truncate: true }),
+            text(displayTitle(m).replace(/\s+/g, " "), base, active, { height: 1, truncate: true }),
             box(row, text(badge(m), muted), space(), text(new Date(at).toLocaleDateString("zh-CN"), muted))));
       }),
       space(), box(row, button("‹", () => move(-page)), space(),
-        text((list.length ? 1 + start / page : 0) + " / " + Math.ceil(list.length / page), muted),
+        text((list.length ? index() + 1 : 0) + " / " + list.length, muted),
         space(), button("›", () => move(page))));
     scroll = undefined;
     function detail(m: Entry) {
+      const sessionID = sourceSession(m.source_ref);
+      const source = sessionID ? box({ marginTop: 1, ...click(() => void run(async () => {
+        if (!ctx.data.session.get(sessionID)) await ctx.data.session.sync(sessionID).catch(() => {});
+        if (!ctx.data.session.get(sessionID)) return dialog.alert({ title: "来源会话", message: "会话不存在或暂不可用" });
+        ctx.ui.router.navigate({ type: "session", sessionID });
+      })) }, text("↗ " + (m.sessionTitle || "打开来源会话"), accent)) :
+        m.source_ref ? text("\n来源  " + m.source_ref, muted) : null;
       const body = element("scrollbox", { flexGrow: 1, flexBasis: 0 },
-          text(m.title, base, true), text(stamp(m.updated_at) + (m.conflict ? " · 冲突" : "") +
+          text(displayTitle(m), base, true), text(stamp(m.updated_at) + (m.conflict ? " · 冲突" : "") +
             (m.review_note === "tentative" ? " · 待确认" : ""), muted),
-          text("\n" + m.content),
+          text("\n" + (m.kind === "experience" ? experienceText(m.content) : m.content)),
           m.related_files.length ? text("\n关联文件\n" + m.related_files.join("\n"), muted) : null,
-          m.source_ref ? text("\n来源  " + m.source_ref, muted) : null,
+          source,
           text("\n" + (m.lastRecalledAt ? "最近召回  " + stamp(m.lastRecalledAt) + " · " + m.recallCount + " 次" : "暂无召回记录"), muted));
       scroll = body;
       const active = m.status === "active";
       return box({ flexGrow: 1, flexBasis: 0, backgroundColor: panel, padding: 1, gap: 1 },
-        box(row, text(categories[m.category], accent, true), space(), text("v" + m.version + " · " + m.source, muted)),
+        box(row, text(kinds[m.kind ?? "knowledge"], accent, true), space(), text("v" + m.version + " · " + ({auto: "自动", manual: "手动", import: "导入"})[m.source], muted)),
         body,
         box({ ...row, flexWrap: "wrap" },
           active ? button("编辑", () => action("edit")) : button("取消归档", () => action("unarchive")),
           active && m.review_note === "tentative" ? button("确认", () => action("confirm")) : null,
-          active && m.title.startsWith("【脚本】") ? button("脚本", () => action("script")) : null,
+          active && m.kind === "script" ? button("脚本", () => action("script")) : null,
           button("历史", () => action("history")), active ? button("归档", () => action("delete")) : null));
     }
     return box({ width: "100%", height: "100%", paddingX: 1, gap: 1 },
       box({ ...row, flexWrap: "wrap" }, text("Memory", accent, true), space(),
         button("搜索", search), query() ? button("清除", () => choose(filter(), "")) : null,
-        button("筛选", pick), button("新增", add), button("运行动态", report), button("返回", close)),
+        wide ? null : button("筛选", pick), button("新增", add), button("运行动态", report), button("返回", close)),
       box({ ...row, flexGrow: 1, flexBasis: 0 }, sidebar,
         !compact() || !preview() ? results : null,
         !compact() || preview() ? current && !message() ? detail(current) :

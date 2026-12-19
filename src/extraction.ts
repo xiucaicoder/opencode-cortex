@@ -38,6 +38,7 @@ export interface ExtractMessage {
 }
 
 export interface ExtractItem {
+  kind?: "knowledge" | "experience";
   action: "add" | "update";
   id?: string;
   title: string;
@@ -282,6 +283,7 @@ export function parseExtractionItems(
       continue;
     }
     items.push({
+      ...(value.kind === "knowledge" || value.kind === "experience" ? { kind: value.kind } : {}),
       action,
       ...(action === "update" ? { id } : {}),
       title,

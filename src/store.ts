@@ -19,7 +19,10 @@ export type MemorySource = (typeof SOURCES)[number];
 
 export type MemoryStatus = "active" | "archived";
 
+export type MemoryKind = "knowledge" | "experience" | "script";
+
 export interface MemoryRecord {
+  kind?: MemoryKind;
   id: string;
   title: string;
   category: MemoryCategory;
@@ -146,8 +149,14 @@ function parseRelatedFiles(value: unknown): string[] {
   }
 }
 
+function readKind(row: Record<string, unknown>): MemoryKind {
+  if (row.kind === "script" || row.kind === "experience" || row.kind === "knowledge") return row.kind;
+  return row.category === "pitfall" ? "experience" : "knowledge";
+}
+
 function rowToRecord(row: Record<string, unknown>): MemoryRecord {
   return {
+    kind: readKind(row),
     id: String(row.id),
     title: String(row.title),
     category: String(row.category) as MemoryCategory,
@@ -286,6 +295,7 @@ export class MemoryStore {
   private opening: Promise<Database> | null = null;
   private transaction: Transaction | null = null;
   private readOnlySchema?: {
+    hasKind: boolean;
     hasMeta: boolean;
     hasConflicts: boolean;
     hasRecallFlag: boolean;
@@ -402,6 +412,7 @@ export class MemoryStore {
           const hasRecallFlag = hasConflicts && (await db.all("PRAGMA table_info(memory_conflicts)"))
             .some(row => row.name === "blocks_recall");
           this.readOnlySchema = {
+            hasKind: (await db.all("PRAGMA table_info(memories)")).some(row => row.name === "kind"),
             hasMeta: tables.has("project_meta"),
             hasConflicts,
             hasRecallFlag,
@@ -445,6 +456,7 @@ export class MemoryStore {
         CREATE TABLE IF NOT EXISTS memories (
           id TEXT PRIMARY KEY,
           title TEXT NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'knowledge',
           category TEXT NOT NULL CHECK (category IN ('domain_rule','arch_decision','data_constraint','pitfall')),
           content TEXT NOT NULL,
           related_files TEXT NOT NULL DEFAULT '[]',
@@ -611,6 +623,15 @@ export class MemoryStore {
       END;
     `);
     await db.transactionAsync(async (tx) => {
+      const memories = await tx.all("PRAGMA table_info(memories)") as Array<{ name: string }>;
+      if (!memories.some(c => c.name === "kind")) {
+        // Only a stored snapshot qualifies as a script. Keep versions and vectors intact.
+        await tx.exec("ALTER TABLE memories ADD COLUMN kind TEXT NOT NULL DEFAULT 'knowledge'");
+        await tx.exec(`UPDATE memories SET kind = 'experience'
+          WHERE category = 'pitfall' OR title LIKE '【经验】%'`);
+        await tx.exec(`UPDATE memories SET kind = 'script'
+          WHERE id IN (SELECT substr(key, 8) FROM project_meta WHERE key LIKE 'script.%')`);
+      }
       const columns = await tx.all("PRAGMA table_info(memory_conflicts)") as Array<{ name: string }>;
       if (!columns.some(({ name }) => name === "blocks_recall")) {
         // Earlier candidates had no confirmed-contradiction flag.
@@ -836,8 +857,8 @@ export class MemoryStore {
     await db.run(
       `INSERT INTO memories (
         id, title, category, content, related_files, source, source_ref,
-        status, review_note, version, created_at, updated_at, vector
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, 1, ?, ?, vector32(?))`,
+        status, review_note, version, created_at, updated_at, kind, vector
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, 1, ?, ?, ?, vector32(?))`,
       record.id,
       record.title,
       record.category,
@@ -848,6 +869,7 @@ export class MemoryStore {
       record.review_note,
       record.created_at,
       record.updated_at,
+      record.kind ?? (record.category === "pitfall" ? "experience" : "knowledge"),
       JSON.stringify(Array.from(vector))
     );
   }
@@ -1069,7 +1091,7 @@ export class MemoryStore {
   // into automatic maintenance, even if their conflict is non-blocking.
   async dreamCandidates(after: number, afterId: string, before: number, threshold: number) {
     const db = await this.query();
-    const eligible = `status='active' AND source='auto' AND review_note IS NULL
+    const eligible = `status='active' AND kind <> 'script' AND source='auto' AND review_note IS NULL
       AND NOT EXISTS (SELECT 1 FROM memory_conflicts c
         WHERE c.memory_id=memories.id AND c.memory_version=memories.version)`;
     const rows = await db.all(`SELECT * FROM memories WHERE ${eligible}
@@ -1082,8 +1104,8 @@ export class MemoryStore {
       if (used.has(a.id)) continue;
       const neighbors = await db.all(`SELECT *, 1 - vector_distance_cos(vector,
         (SELECT vector FROM memories WHERE id=?)) AS score FROM memories
-        WHERE ${eligible} AND category=? AND id<>?
-        ORDER BY (title = ?) DESC, score DESC, id LIMIT 12`, a.id, a.category, a.id, a.title) as Record<string, unknown>[];
+        WHERE ${eligible} AND category=? AND kind=? AND id<>?
+        ORDER BY (title = ?) DESC, score DESC, id LIMIT 12`, a.id, a.category, a.kind!, a.id, a.title) as Record<string, unknown>[];
       const match = neighbors.find(b => Number(b.score) >= threshold && !used.has(String(b.id)));
       if (!match) continue;
       const b = rowToRecord(match);
@@ -1097,7 +1119,7 @@ export class MemoryStore {
       : { at: before, id: "" } };
   }
 
-  async findNearest(vector: Float32Array, limit = 1): Promise<NearestMemory[]> {
+  async findNearest(vector: Float32Array, limit = 1, script = false): Promise<NearestMemory[]> {
     const db = await this.query();
     const json = JSON.stringify(Array.from(vector));
     const rows = (await db.all(
@@ -1105,7 +1127,7 @@ export class MemoryStore {
               CASE WHEN ${AVAILABLE_MEMORY} THEN 1 ELSE 0 END AS available,
               1 - vector_distance_cos(vector, vector32(?)) AS similarity
        FROM memories
-       WHERE status = 'active'
+       WHERE status = 'active' AND kind ${script ? "=" : "<>"} 'script'
        ORDER BY vector_distance_cos(vector, vector32(?)) ASC
        LIMIT ?`,
       json,
@@ -1360,10 +1382,10 @@ export class MemoryStore {
     return hits.slice(0, limit);
   }
 
-  async listActiveTitles(limit: number): Promise<Array<Pick<MemoryRecord, "id" | "category" | "title">>> {
+  async listActiveTitles(limit: number): Promise<Array<Pick<MemoryRecord, "id" | "category" | "title" | "kind">>> {
     const db = await this.connection();
     const rows = (await db.all(
-      `SELECT id, category, title FROM memories
+      `SELECT id, category, title${this.readOnlySchema?.hasKind === false ? "" : ", kind"} FROM memories
        WHERE ${AVAILABLE_MEMORY}
        ORDER BY created_at ASC, id ASC
        LIMIT ?`,
@@ -1372,6 +1394,7 @@ export class MemoryStore {
     return rows.map((row) => ({
       id: String(row.id),
       category: String(row.category) as MemoryCategory,
+      kind: readKind(row),
       title: String(row.title),
     }));
   }

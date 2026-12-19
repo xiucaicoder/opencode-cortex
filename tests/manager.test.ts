@@ -1,9 +1,9 @@
-import { explicitAdoption } from "../src/extraction.js";
+import { explicitAdoption, parseExtractionItems } from "../src/extraction.js";
 import { expect, test } from "bun:test";
 import { createTestRuntime } from "./helpers.js";
 import { managerRequest, trackExtraction } from "../src/manager.js";
 import { dream } from "../src/dream.js";
-import { reportText, filterEntries, type Filter } from "../src/management-ui.js";
+import { reportText, filterEntries, listOffset, sourceSession, experienceText, type Filter } from "../src/management-ui.js";
 
 test("native management uses the existing connection, protects versions and retains multiline data", async () => {
   const r = createTestRuntime();
@@ -105,7 +105,7 @@ test("memory browser filters preserve update order, isolate archives and search 
     const [m] = (await managerRequest(r, '{"action":"list"}').then(JSON.parse)).value;
     const items = [
       { ...m, id: "a", lastRecalledAt: 10, review_note: "tentative" },
-      { ...m, id: "b", lastRecalledAt: 20, title: "【脚本】导出", conflict: true },
+      { ...m, id: "b", lastRecalledAt: 20, kind: "script", title: "导出", conflict: true },
       { ...m, id: "c", lastRecalledAt: 30, status: "archived" },
     ];
     const ids = (filter: Filter, q?: string) => filterEntries(items, filter, q).map(row => row.id);
@@ -116,6 +116,28 @@ test("memory browser filters preserve update order, isolate archives and search 
     expect(ids("tentative", "导出")).toEqual([]);
     expect(ids("conflict")).toEqual(["b"]);
     expect(ids("archived")).toEqual(["c"]);
-    expect(ids("pitfall")).toEqual(["a", "b"]);
+    expect(ids("knowledge")).toEqual([]);
   } finally { await r.cleanup(); }
+});
+
+test("continuous list keeps selection visible across scrolling, resizing and filtering", () => {
+  expect(listOffset(0, 9, 177, 9)).toBe(1);
+  expect(listOffset(1, 10, 177, 9)).toBe(2);
+  expect(listOffset(2, 1, 177, 9)).toBe(1);
+  expect(listOffset(168, 176, 177, 12)).toBe(165);
+  expect(listOffset(168, 0, 0, 9)).toBe(0);
+});
+
+test("experience sections and links only display information available in the original", () => {
+  expect(experienceText("步骤：保存。验证：回读")).toBe("步骤\n保存。\n\n验证\n回读");
+  expect(experienceText("只知道入口")).toBe("只知道入口");
+  expect(sourceSession("opencode-session:ses_test123/message:msg_abc")).toBe("ses_test123");
+  expect(sourceSession("opencode-session:../../path/message:msg_abc")).toBeUndefined();
+  expect(sourceSession(null)).toBeUndefined();
+});
+
+test("idle extraction distinguishes facts from experience and cannot invent script attachments", () => {
+  const draft = { action: "add", title: "限制", category: "pitfall", content: "只支持文本" };
+  const { items } = parseExtractionItems(JSON.stringify(["knowledge", "experience", "script"].map(kind => ({ ...draft, kind }))), 3);
+  expect(items.map(m => m.kind)).toEqual(["knowledge", "experience", undefined]);
 });

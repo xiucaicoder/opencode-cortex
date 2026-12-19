@@ -2,8 +2,22 @@ import type { Plugin } from "@opencode/plugin/tui";
 import { activityLine, type Activity } from "./activity.js";
 import type { Entry, Report, Revision } from "./manager.js";
 
-export const categories = { domain_rule: "业务规则", arch_decision: "架构决策", data_constraint: "数据约束", pitfall: "操作与排障" };
-export const filters = { active: "当前记忆", experience: "操作经验", script: "脚本", tentative: "待确认", conflict: "冲突", archived: "已归档", recalled: "最近召回", ...categories };
+export const kinds = { knowledge: "记忆", experience: "经验", script: "脚本" };
+export const filters = { active: "全部", ...kinds, recalled: "最近召回", tentative: "待确认", conflict: "冲突", archived: "已归档" };
+
+export function sourceSession(ref: string | null) {
+  return ref?.match(/^opencode-session:(ses_[a-zA-Z0-9_-]+)\/message:/)?.[1];
+}
+
+export function displayTitle(m: Entry) {
+  return m.title.replace(/^【(?:经验|脚本)】/, "") || m.title;
+}
+
+export function experienceText(content: string) {
+  return content.replace(/(^|[。；;]|\n+)[ \t]*(适用(?:场景|条件)?|前置条件|(?:关键)?步骤|踩坑|注意事项|验证(?:结果)?|例外)[：:][ \t]*/g,
+    (_, sep, label) => (sep ? sep.trimEnd() + "\n\n" : "") + label + "\n");
+}
+
 export const options = (labels: Record<string, string>) => Object.entries(labels).map(([value, title]) => ({ value, title }));
 export const stamp = (t: number) => new Date(t).toLocaleString("zh-CN", { hour12: false });
 const short = (t: number) => stamp(t).split(" ").pop();
@@ -39,16 +53,15 @@ export function reportText(r: Report, state?: Activity) {
 }
 
 function detail(m: Entry | Revision) {
-  return [categories[m.category] + " · " + m.source + " · v" + m.version + " · " + stamp(m.updated_at),
+  return [m.source + " · v" + m.version + " · " + stamp(m.updated_at),
     "", m.content, "", m.related_files.join(" · "), m.source_ref ?? "",
     "lastRecalledAt" in m && m.lastRecalledAt ? "最近召回 " + stamp(m.lastRecalledAt) + " · " + m.recallCount + " 次" : ""].join("\n");
 }
 
 export async function edit(dialog: Dialog, call: Call, m?: Entry) {
-  const title = await dialog.prompt({ title: "记忆标题", value: m?.title });
+  const title = await dialog.prompt({ title: "记忆标题", value: m && displayTitle(m) });
   if (!title?.trim()) return;
-  const category = await dialog.select({ title: "分类", current: m?.category, options: options(categories) });
-  if (!category) return;
+  const category = m?.category ?? "domain_rule";
   const content = await dialog.prompt({ title: "记忆正文 · 最多 400 字", description: "Shift+Enter 换行，Enter 继续", value: m?.content });
   if (!content?.trim()) return;
   const files = await dialog.prompt({ title: "关联文件 · 每行一个，可留空", value: m?.related_files.join("\n") ?? "" });
@@ -63,9 +76,9 @@ export async function inspect(dialog: Dialog, call: Call, m: Entry, action?: str
   const active = m.status === "active";
   const actions: Record<string, string> = active ? { edit: "编辑", delete: "归档" } : { unarchive: "取消归档" };
   if (active && m.review_note === "tentative") actions.confirm = "确认暂定记忆";
-  if (active && m.title.startsWith("【脚本】")) actions.script = "查看脚本快照";
+  if (active && m.kind === "script") actions.script = "查看脚本快照";
   actions.history = "历史版本";
-  action ??= await dialog.select({ title: m.title, options: options(actions) });
+  action ??= await dialog.select({ title: displayTitle(m), options: options(actions) });
   if (!action) return;
   if (action === "edit") return edit(dialog, call, m);
   if (action === "script") {
@@ -94,13 +107,15 @@ export type Filter = keyof typeof filters;
 export function filterEntries(items: Entry[], filter: Filter, query = "") {
   const q = query.trim().toLowerCase();
   const rows = items.filter(m => filter === "archived" ? m.status === "archived" :
-    m.status === "active" && (filter === "active" || filter === m.category ||
-        (filter === "script" && m.title.startsWith("【脚本】")) ||
-        (filter === "experience" && (m.title.startsWith("【经验】") || (m.category === "pitfall" && !m.title.startsWith("【脚本】")))) ||
-        (filter === "tentative" && m.review_note === "tentative") || (filter === "conflict" && m.conflict) ||
-        (filter === "recalled" && m.lastRecalledAt)));
+    m.status === "active" && (filter === "active" || filter === m.kind ||
+      (filter === "tentative" && m.review_note === "tentative") || (filter === "conflict" && m.conflict) ||
+      (filter === "recalled" && m.lastRecalledAt)));
   if (filter === "recalled") rows.sort((a, b) => b.lastRecalledAt! - a.lastRecalledAt!);
   return !q ? rows : rows.filter(m =>
-    [m.title, m.content, m.category, categories[m.category], m.source, m.source_ref, ...m.related_files]
+    [m.title, m.content, m.source, m.source_ref, m.sessionTitle, ...m.related_files]
       .join(" ").toLowerCase().includes(q));
+}
+
+export function listOffset(offset: number, index: number, total: number, visible: number) {
+  return Math.max(0, Math.min(total - visible, index, Math.max(offset, index - visible + 1)));
 }

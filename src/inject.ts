@@ -7,6 +7,11 @@ export const INJECTION_PREFIX =
 
 export const RECALL_BLOCK_TAG = "recalled_memory";
 
+function modelTitle(entry: TitleEntry) {
+  const prefix = entry.kind === "script" ? "【脚本】" : entry.kind === "experience" ? "【经验】" : "";
+  return prefix + entry.title.replace(/^【(?:经验|脚本)】/, "");
+}
+
 function sourceBadge(hit: Pick<MemoryHit, "source" | "tentative">): string {
   if (hit.source === "import") return "知识库";
   if (hit.tentative) return "待确认";
@@ -31,7 +36,7 @@ export function formatAutoRecallBlock(
   let used = header.length + footer.length + 2;
 
   for (const hit of hits) {
-    const title = hit.title.replace(/\s+/g, " ").trim();
+    const title = modelTitle(hit).replace(/\s+/g, " ").trim();
     const content = hit.content.replace(/\s+/g, " ").trim();
     const files = hit.related_files.length > 0 ? `（相关：${hit.related_files.slice(0, 3).join(", ")}）` : "";
     const line = `- [${hit.id}] [${hit.category}] [${sourceBadge(hit)}] ${title}：${content}${files}`;
@@ -467,7 +472,7 @@ export function buildInjectionText(
   if (limited.length > 0) {
     lines.push("## 记忆目录");
     for (const entry of limited) {
-      const title = entry.title.replace(/\s+/g, " ").trim();
+      const title = modelTitle(entry).replace(/\s+/g, " ").trim();
       lines.push(`[${entry.id}] [${entry.category}] ${title}`);
     }
   }

@@ -608,3 +608,27 @@ describe("embedding and storage guards", () => {
     }
   });
 });
+
+it("backfills kinds on legacy databases without changing versions, history or timestamps", async () => {
+  const r = createTestRuntime();
+  try {
+    const vector = await r.embedder.embed("x");
+    for (const id of ["fact", "operation", "script"]) {
+      await r.store.insert({ id, title: id, category: id === "operation" ? "pitfall" : "domain_rule",
+        content: "原文", related_files: [], source: "auto", source_ref: null, status: "active",
+        review_note: null, version: 1, created_at: 120, updated_at: 123 }, vector);
+    }
+    await r.store.setMeta("script.script", JSON.stringify({ path: "example.py", code: "print(1)" }));
+    await r.service.close();
+    const db = await connect(r.dbPath);
+    try { await db.exec("ALTER TABLE memories DROP COLUMN kind"); } finally { await db.close(); }
+    const { service } = await createSecondService(r.config, r.dbPath);
+    try {
+      for (const [id, kind] of Object.entries({ fact: "knowledge", operation: "experience", script: "script" })) {
+        expect(await service.getActive(id)).toMatchObject({ kind, content: "原文", version: 1, updated_at: 123 });
+      }
+      expect((await service.script("script")).path).toBe("example.py");
+      expect(await service.listHistory("script")).toEqual([]);
+    } finally { await service.close(); }
+  } finally { await r.cleanup(); }
+});

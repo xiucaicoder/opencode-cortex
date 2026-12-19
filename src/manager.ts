@@ -3,7 +3,7 @@ import type { Runtime } from "./runtime.js";
 import type { MemoryStore, MemoryRecord, MemoryHistoryEntry } from "./store.js";
 import type { ExtractionOutcome } from "./extraction.js";
 
-export type Entry = MemoryRecord & { conflict: boolean; lastRecalledAt?: number | null; recallCount?: number };
+export type Entry = MemoryRecord & { sessionTitle?: string; conflict: boolean; lastRecalledAt?: number | null; recallCount?: number };
 export type Revision = MemoryHistoryEntry;
 type Event = { at: number; session: string; result: string };
 type Daily = { start: number; candidates: number; written: number; rejected: Record<string, number>; recent: Event[] };

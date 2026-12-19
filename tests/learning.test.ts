@@ -35,7 +35,7 @@ test("learn records tentative experience immediately, without touching the idle 
   try {
     const saved = await r.call(experience);
     expect(saved).toMatchObject({success:true,tentative:true});
-    expect(await r.store.getById(saved.id)).toMatchObject({source:"auto",review_note:"tentative",title:"【经验】导出前检查"});
+    expect(await r.store.getById(saved.id)).toMatchObject({source:"auto",review_note:"tentative",kind:"experience",title:"导出前检查"});
     expect((await r.store.getSessionState("s")).last_extracted_message_id).toBeNull();
     expect((await r.call(experience)).success).toBe(false);
     expect(r.learned).toEqual([saved.id]);
@@ -113,5 +113,18 @@ test("refuses questions, read-only requests and negative receipts even with cher
     messages.splice(0, Infinity, user, assistant(tool("shell", {}, "检查成功，已回滚")));
     expect((await r.call(experience)).success).toBe(false);
     expect(await r.store.countActive()).toBe(0);
+  } finally { await r.cleanup(); }
+});
+
+test("a verified script can coexist with similar experience and keeps its attachment after rename", async () => {
+  const r = await fixture([user, assistant(write, run)]);
+  try {
+    expect((await r.call(experience)).success).toBe(true);
+    const { id } = await r.call(script);
+    expect(await r.store.getById(id)).toMatchObject({ kind: "script", title: script.title });
+    await r.service.mutate({ action: "update", id, version: 1, title: "改名后", category: "pitfall", content: script.content }, "human");
+    expect((await r.store.getById(id))?.kind).toBe("script");
+    expect((await r.service.script(id)).code).toBe(code);
+    expect((await r.store.listActiveTitles(10)).map(m => m.kind).sort()).toEqual(["experience", "script"]);
   } finally { await r.cleanup(); }
 });

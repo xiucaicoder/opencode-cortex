@@ -26,6 +26,7 @@ export type { ConflictSummary, MemoryConflict, MemoryHistoryEntry, RecallStats }
 
 export type Actor = "human" | "tool" | "auto" | "import";
 export interface VerifiedMutation extends MutateInput {
+  kind?: "knowledge" | "experience";
   source_ref: string;
   evidence_at?: number;
   tentative?: boolean;
@@ -33,6 +34,7 @@ export interface VerifiedMutation extends MutateInput {
 }
 
 export interface MemoryHit {
+  kind?: MemoryRecord["kind"];
   id: string;
   title: string;
   category: MemoryCategory;
@@ -88,6 +90,7 @@ export interface ImportRecordResult {
 }
 
 export interface TitleEntry {
+  kind?: MemoryRecord["kind"];
   id: string;
   category: MemoryCategory;
   title: string;
@@ -174,6 +177,7 @@ function roundSimilarity(value: number): number {
 function toHit(record: MemoryRecord): MemoryHit {
   return {
     id: record.id,
+    kind: record.kind,
     title: record.title,
     category: record.category,
     content: record.content,
@@ -460,7 +464,7 @@ export class MemoryService {
     const result = await this.store.inTransaction(async tx => {
       const service = new MemoryService(this.config, this.project, tx, this.embedder);
       try {
-        const saved = await service.add(input, "auto", vector, input);
+        const saved = await service.add(input, "auto", vector, input, !!script);
         await tx.recordActivity("learn", { added: 1 });
         if (script) await tx.setMeta("script." + saved.id, JSON.stringify(script));
         return saved;
@@ -475,7 +479,7 @@ export class MemoryService {
 
   async script(id: string): Promise<ScriptAttachment> {
     const item = await this.getActive(id);
-    const raw = item?.title.startsWith("【脚本】") && await this.store.getMeta("script." + id);
+    const raw = item?.kind === "script" && await this.store.getMeta("script." + id);
     if (!raw) throw new MemoryError("not_found", "无可用脚本附件");
     const script = JSON.parse(raw) as ScriptAttachment;
     this.assertNoSecrets({ title: script.path, content: script.code, related_files: [] });
@@ -592,7 +596,7 @@ ${requiredString(input.content, "content")}`);
   /** Keep the newer source. Never accept generated replacement text. */
   async consolidate(older: MemoryRecord, newer: MemoryRecord,
     action: "duplicate" | "merge" | "correct" | "conflict", signal: AbortSignal): Promise<boolean> {
-    if (older.id === newer.id || older.category !== newer.category) return false;
+    if (older.id === newer.id || older.kind === "script" || older.kind !== newer.kind || older.category !== newer.category) return false;
     if (action !== "conflict" && older.title !== newer.title) return false;
     const content = action === "merge" ? older.content + "\n" + newer.content : newer.content;
     if ([...content].length > MAX_CONTENT_CHARS) return false;
@@ -783,7 +787,7 @@ ${requiredString(input.content, "content")}`);
     throw new MemoryError("id_collision", "无法生成唯一的记忆 id，请重试");
   }
 
-  private async add(input: MutateInput, actor: Actor, embedded?: Float32Array, verified?: VerifiedMutation): Promise<MutateResult> {
+  private async add(input: MutateInput, actor: Actor, embedded?: Float32Array, verified?: VerifiedMutation, hasScript = false): Promise<MutateResult> {
     const title = requiredString(input.title, "title");
     const category = normalizeCategory(input.category);
     const content = requiredString(input.content, "content");
@@ -796,7 +800,7 @@ ${requiredString(input.content, "content")}`);
       actor === "auto" ? "auto" : actor === "import" || (!verified && sourceRef) ? "import" : "manual";
     const vector = embedded ?? await this.embed(`${title}\n${content}`);
 
-    const nearest = await this.store.findNearest(vector, this.config.dedupRelatedLimit);
+    const nearest = await this.store.findNearest(vector, this.config.dedupRelatedLimit, hasScript);
     const close = nearest.filter((item) => item.similarity >= this.config.dedupRejectThreshold);
     const hasExplicitComparisons = verified?.comparisons !== undefined;
     const duplicate = close.find((existing) => {
@@ -841,6 +845,7 @@ ${requiredString(input.content, "content")}`);
     const now = Date.now();
     const record: MemoryRecord = {
       id: await this.newMemoryId(),
+      kind: hasScript ? "script" : verified?.kind ?? (category === "pitfall" ? "experience" : "knowledge"),
       title,
       category,
       content,
@@ -880,6 +885,9 @@ ${requiredString(input.content, "content")}`);
     if (!current) throw new MemoryError("not_found", `记忆 ${id} 不存在`, { id });
     if (current.status !== "active") {
       throw new MemoryError("archived", `记忆 ${id} 已归档，不能更新`, { id });
+    }
+    if (actor === "auto" && current.kind === "script") {
+      throw new MemoryError("protected_source", "后台提取不能改写脚本快照的说明", { id });
     }
     if (actor === "auto" && current.source !== "auto") {
       if (verified && current.category === category && content !== current.content) {
