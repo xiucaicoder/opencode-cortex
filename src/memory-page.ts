@@ -68,7 +68,7 @@ export function memoryPage(ctx: Plugin.Context, call: Call, read: () => Promise<
     batch(() => { setFilter(value); setQuery(q); setIndex(0); setOffset(0); setPreview(false); });
   }
   const search = () => run(async () => {
-    const q = await dialog.prompt({ title: "搜索标题、正文、文件或来源", value: query() });
+    const q = await dialog.prompt({ title: "搜索标题、正文、文件或来源项目", value: query() });
     if (q !== undefined) choose(filter(), q.trim());
   });
   const pick = () => run(async () => {
@@ -170,6 +170,7 @@ export function memoryPage(ctx: Plugin.Context, call: Call, read: () => Promise<
             (m.review_note === "tentative" ? " · 待确认" : ""), muted),
           text("\n" + (m.kind === "experience" ? experienceText(m.content) : m.content)),
           m.related_files.length ? text("\n关联文件\n" + m.related_files.join("\n"), muted) : null,
+          m.project_name ? text("\n来源项目  " + m.project_name + " · " + m.project_id?.slice(0, 6), muted) : null,
           source,
           text("\n" + (m.lastRecalledAt ? "最近召回  " + stamp(m.lastRecalledAt) + " · " + m.recallCount + " 次" : "暂无召回记录"), muted));
       scroll = body;

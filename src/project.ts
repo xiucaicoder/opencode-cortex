@@ -8,8 +8,9 @@ export interface ProjectInfo {
   /** Project root used for display and marker-based identity. */
   root: string;
   name: string;
-  /** Stable identity used to derive the database file name. */
+  /** Stable source identity. Its hash also identifies the legacy database. */
   identity: string;
+  key?: string;
   dbPath: string;
 }
 
@@ -89,6 +90,7 @@ export function resolveProject(directory: string, storagePath: string): ProjectI
     root,
     name: basename(root) || root,
     identity,
-    dbPath: join(storagePath, "projects", `${hash}.db`),
+    key: hash,
+    dbPath: join(storagePath, "projects", "shared.db"),
   };
 }

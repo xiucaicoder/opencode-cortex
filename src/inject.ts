@@ -9,7 +9,8 @@ export const RECALL_BLOCK_TAG = "recalled_memory";
 
 function modelTitle(entry: TitleEntry) {
   const prefix = entry.kind === "script" ? "【脚本】" : entry.kind === "experience" ? "【经验】" : "";
-  return prefix + entry.title.replace(/^【(?:经验|脚本)】/, "");
+  const source = entry.project_id ? `[来源:${(entry.project_name || "").replace(/[<>\[\]\s]/g, "_").slice(0, 48)}#${entry.project_id.slice(0, 6)}] ` : "";
+  return source + prefix + entry.title.replace(/^【(?:经验|脚本)】/, "");
 }
 
 function sourceBadge(hit: Pick<MemoryHit, "source" | "tentative">): string {

@@ -34,6 +34,8 @@ export interface VerifiedMutation extends MutateInput {
 }
 
 export interface MemoryHit {
+  project_name?: string;
+  project_id?: string;
   kind?: MemoryRecord["kind"];
   id: string;
   title: string;
@@ -90,6 +92,8 @@ export interface ImportRecordResult {
 }
 
 export interface TitleEntry {
+  project_name?: string;
+  project_id?: string;
   kind?: MemoryRecord["kind"];
   id: string;
   category: MemoryCategory;
@@ -178,6 +182,7 @@ function toHit(record: MemoryRecord): MemoryHit {
   return {
     id: record.id,
     kind: record.kind,
+    ...(record.project_id ? { project_id: record.project_id, project_name: record.project_name } : {}),
     title: record.title,
     category: record.category,
     content: record.content,
@@ -320,7 +325,7 @@ export class MemoryService {
 
   async listConflictSummaries(): Promise<ConflictSummary[]> {
     await this.ready();
-    return this.store.listConflictSummaries();
+    return this.store.listConflictSummaries(true);
   }
 
   async listHistory(id: string): Promise<MemoryHistoryEntry[]> {
@@ -596,7 +601,7 @@ ${requiredString(input.content, "content")}`);
   /** Keep the newer source. Never accept generated replacement text. */
   async consolidate(older: MemoryRecord, newer: MemoryRecord,
     action: "duplicate" | "merge" | "correct" | "conflict", signal: AbortSignal): Promise<boolean> {
-    if (older.id === newer.id || older.kind === "script" || older.kind !== newer.kind || older.category !== newer.category) return false;
+    if (older.project_id !== newer.project_id || older.id === newer.id || older.kind === "script" || older.kind !== newer.kind || older.category !== newer.category) return false;
     if (action !== "conflict" && older.title !== newer.title) return false;
     const content = action === "merge" ? older.content + "\n" + newer.content : newer.content;
     if ([...content].length > MAX_CONTENT_CHARS) return false;
@@ -715,6 +720,7 @@ ${requiredString(input.content, "content")}`);
     this.assertNoSecrets({ title, content, related_files: relatedFiles, source_ref: sourceRef ?? undefined });
 
     if (existing) {
+      if (!this.store.isLocal(existing)) throw new MemoryError("protected_source", "该 ID 已属于其他项目");
       if (existing.status !== "active") {
         throw new MemoryError("archived", `记忆 ${existing.id} 已归档，导入不会恢复`, { id: existing.id });
       }
@@ -886,6 +892,9 @@ ${requiredString(input.content, "content")}`);
     if (current.status !== "active") {
       throw new MemoryError("archived", `记忆 ${id} 已归档，不能更新`, { id });
     }
+    if (actor !== "human" && !this.store.isLocal(current)) {
+      throw new MemoryError("protected_source", "请在来源项目修改，或在记忆管理界面手动编辑", { id });
+    }
     if (actor === "auto" && current.kind === "script") {
       throw new MemoryError("protected_source", "后台提取不能改写脚本快照的说明", { id });
     }
@@ -976,6 +985,7 @@ ${requiredString(input.content, "content")}`);
     if (current.status !== "active") {
       throw new MemoryError("archived", `记忆 ${id} 已归档`, { id });
     }
+    if (actor !== "human" && !this.store.isLocal(current)) throw new MemoryError("protected_source", "请在来源项目归档");
     const nextVersion = expectedVersion + 1;
     const changes = await this.store.archive(id, expectedVersion, Date.now());
     if (changes === 0) throw await this.versionConflict(id, expectedVersion);

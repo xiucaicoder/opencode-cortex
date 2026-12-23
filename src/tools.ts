@@ -117,7 +117,7 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
       name: "memory_search",
       options: { codemode: true, pinned: true },
       description:
-        "检索本项目已沉淀的业务规则、架构决策、数据约束和踩坑记录。在修改业务逻辑、数据结构或状态流转之前，必须先调用本工具确认既有约束，避免只按代码字面实现而违反业务规则。仅返回可用的 active 条目；需要修改或归档时，使用返回的 id 和 version。",
+        "跨项目检索，当前项目优先。先核对来源项目及适用环境。可查找业务规则、架构决策、数据约束和踩坑记录。在修改业务逻辑、数据结构或状态流转之前，必须先调用本工具确认既有约束，避免只按代码字面实现而违反业务规则。仅返回可用的 active 条目；需要修改或归档时，使用返回的 id 和 version。",
       input: SEARCH_INPUT as unknown as never,
       execute: async (args: { script_id?: string; query?: string; limit?: number; related_file?: string }, context) => {
         const started = Date.now();
@@ -149,7 +149,7 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
       name: "memory_mutate",
       options: { codemode: true, pinned: true },
       description:
-        "手动写入/更新/归档项目记忆。add/update/delete 仅限用户明确要求，修改前先查版本。" +
+        "手动写入/更新/归档项目记忆。add/update/delete 仅限用户明确要求，修改前先查版本，仅修改当前项目条目。" +
         (enabled ? "任务收尾时主动评估复用价值，调用 learn 新增暂定知识、经验或脚本。不得把未验证的方案当作成功经验。" : ""),
       input: mutationSchema(enabled) as unknown as never,
       execute: async (args: (MutateInput & { evidence_quote?: string }) | LearnArgs, context) => {

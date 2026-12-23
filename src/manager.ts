@@ -43,7 +43,7 @@ async function report({ store, config }: Host) {
   const last = Number(await store.getMeta("dream.last"));
   const dream = JSON.parse(await store.getMeta("dream.summary") ?? "null") as
     { at: number; pairs: number; changed: number } | null;
-  return { learned: today.learned, added: today.added, updated: today.updated, hits: today.hits, failed: today.failed,
+  return { migrationFailures: store.migrationFailures, learned: today.learned, added: today.added, updated: today.updated, hits: today.hits, failed: today.failed,
     daily: await daily(store, now), dream, next: last ? last + 86400000 : 0,
     enabled: config.dreaming && config.autoExtract.enabled && !config.autoCaptureDryRun };
 }

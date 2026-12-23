@@ -23,7 +23,7 @@ export function createReadOnlyRuntime(directory: string): { project: ProjectInfo
   return {
     project,
     store: new MemoryStore({
-      dbPath: project.dbPath,
+      dbPath: project.dbPath, projectKey: project.key, projectName: project.name,
       dimensions: config.embeddingDimensions,
       model: config.embeddingModel,
       dtype: config.embeddingDtype,
@@ -43,7 +43,7 @@ export function createRuntime(
   setLogFile(join(config.storagePath, "opencode-cortex.log"));
 
   const store = new MemoryStore({
-    dbPath: project.dbPath,
+    dbPath: project.dbPath, projectKey: project.key, projectName: project.name,
     dimensions: config.embeddingDimensions,
     model: config.embeddingModel,
     dtype: config.embeddingDtype,

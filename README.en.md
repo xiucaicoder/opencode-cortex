@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.md)
 
-A project-scoped memory plugin for OpenCode that preserves business knowledge and architectural decisions, so new developers and AI sessions can understand why a project works the way it does without rereading past conversations.
+A cross-project memory plugin for OpenCode that preserves business knowledge and architectural decisions, so new developers and AI sessions can understand why a project works the way it does without rereading past conversations.
 
 - `domain_rule`: business rules
 - `arch_decision`: architectural decisions and their rationale
@@ -11,7 +11,9 @@ A project-scoped memory plugin for OpenCode that preserves business knowledge an
 
 ## Design boundaries
 
-- Each project has its own Turso/libSQL database, selected by project identity.
+- Projects using the same storagePath share one database at `<storagePath>/projects/shared.db`. Search favors local results and labels the source project. Overviews, file triggers, automatic updates, extraction jobs and Dreaming remain project-specific.
+- Use separate storage paths for different trust boundaries. Titles and relevant bodies can enter model context in any project using the shared store. Use matching embedding and encryption settings.
+- Stop older services before upgrading. On first writable open each compatible legacy project database is copied once, retaining originals, vectors, history and scripts. Check the activity report for deferred imports and restart after resolving locks or configuration mismatches.
 - Default embedding: `Xenova/bge-base-zh-v1.5`, running locally with transformers.js (768 dimensions, CLS pooling, normalized).
 - User profiles, conversation timelines, debugging sessions, general technical knowledge, temporary state, and secrets are not intended to be stored as memories.
 - Deletion archives entries (`status=archived`); it does not physically remove them.
@@ -134,7 +136,7 @@ See [`opencode-cortex.example.jsonc`](./opencode-cortex.example.jsonc) for an ex
 | `autoExtract.maxItems` | `10` | Maximum extracted entries accepted per call |
 | `autoExtract.timeoutMs` | `60000` | Model-call timeout |
 
-Project identity is determined by searching upward from the working directory for `.opencode-cortex-project`. If found, the whole subtree shares that root's database. Otherwise, the Git common directory is used, falling back to the directory path.
+Project identity is determined by searching upward from the working directory for `.opencode-cortex-project`. If found, the whole subtree shares that root's source identity. Otherwise, the Git common directory is used, falling back to the directory path.
 
 The database records the embedding model, dimensions, dtype, and pooling. If any of these differ, reads and writes are rejected with an error; there is no automatic re-embedding or migration.
 
@@ -159,12 +161,12 @@ Imports use the same length, category, secret-detection, and deduplication check
 
 ## Backup and restore
 
-On the first startup of each day the plugin snapshots the current project database to `<storagePath>/backups/` (default `~/.opencode-cortex/backups/`), keeping the newest seven files per project, named `<project hash>-YYYY-MM-DD.db`. Backup failures are logged and never affect the host; backups of encrypted databases stay encrypted.
+On the first startup of each day the plugin snapshots the shared database to `<storagePath>/backups/` (default `~/.opencode-cortex/backups/`), keeping the newest seven files, named `shared-YYYY-MM-DD.db`. Backup failures are logged and never affect the host; backups of encrypted databases stay encrypted.
 
 Restoring is whole-database: every field (including `status`, `version`, `source`, `related_files`) and every stored vector is preserved.
 
 ```bash
-# restore into the current project (an existing target needs --force; it is kept as .pre-restore.bak)
+# restore the entire shared database (an existing target needs --force; it is kept as .pre-restore.bak)
 bun run /path/to/opencode-cortex/scripts/restore.ts <backup.db>
 # restore into an explicit path
 bun run /path/to/opencode-cortex/scripts/restore.ts <backup.db> --to <target.db>
@@ -204,7 +206,7 @@ Restart OpenCode (or run `opencode service restart`) after registering. State bu
 ### Disabling and uninstalling
 
 - Disable automatic extraction with `autoExtract.enabled: false`; disable the plugin entirely by removing its `plugins` entry (or prefixing the id with `-`, e.g. `"-opencode-cortex"`).
-- Uninstall by removing the entry and, if desired, deleting `<storagePath>` (default `~/.opencode-cortex`, holding per-project databases, logs, and the model cache).
+- Uninstall by removing the entry and, if desired, deleting `<storagePath>` (default `~/.opencode-cortex`, holding the shared and legacy databases, logs, and the model cache).
 
 ### Privacy
 

@@ -90,9 +90,9 @@ async function main(): Promise<void> {
       : [];
 
     const lines: string[] = [
-      "# 项目记忆导出",
+      "# 跨项目记忆导出",
       "",
-      `- 项目: ${project.name}`,
+      `- 当前项目: ${project.name}`,
       `- 路径: ${project.root}`,
       `- 导出时间: ${new Date().toISOString()}`,
       "",
@@ -107,7 +107,7 @@ async function main(): Promise<void> {
       if (items.length === 0) continue;
       lines.push(`## ${category}`, "");
       for (const item of items) {
-        lines.push(`### [${item.id}] ${item.title}`, "");
+        lines.push(`### [${item.id}] ${item.title}`, "", `来源项目: ${item.project_name || project.name}`, "");
         lines.push(item.content, "");
         if (item.related_files.length > 0) {
           lines.push(`相关文件: ${item.related_files.map((file) => `\`${file}\``).join(", ")}`, "");
@@ -119,7 +119,7 @@ async function main(): Promise<void> {
     if (archived.length > 0) {
       lines.push("## archived", "");
       for (const item of archived) {
-        lines.push(`### [${item.id}] ${item.title}`, "");
+        lines.push(`### [${item.id}] ${item.title}`, "", `来源项目: ${item.project_name || project.name}`, "");
         lines.push(item.content, "", `- 分类: ${item.category}`, `- 更新时间: ${formatDate(item.updated_at)}`, "");
       }
     }

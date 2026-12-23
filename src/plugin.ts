@@ -72,14 +72,15 @@ const OpenCodeCortexPlugin: Plugin = {
 
     // Session-level system prompt snapshot: frozen for the session lifetime when
     // injectOn="first" so background writes never invalidate inference prefix cache.
-    const injectionCache = new InjectionCache(async () =>
-      buildInjectionText(
+    const injectionCache = new InjectionCache(async () => {
+      const index = buildInjectionText(
         await service.getOverview(),
         await service.listTitles(config.injectMaxTitles),
         config.injectMaxTitles,
         await service.listConflictSummaries()
-      )
-    );
+      );
+      return index ? `当前项目 #${runtime.project.key?.slice(0, 6)}。其他项目记忆仅供参考，先核对环境、路径和配置，不直接套用。\n` + index : "";
+    });
     const turnRecallCache = new TurnRecallCache();
     const sessionModels = new Map<string, ModelRef>();
     const pendingReinject = new Set<string>();
@@ -91,7 +92,7 @@ const OpenCodeCortexPlugin: Plugin = {
       metrics.add(task);
     };
 
-    // One lossless database snapshot per project per day, kept for seven
+    // One lossless database snapshot per shared store per day, kept for seven
     // days under <storagePath>/backups. Failures are logged and never
     // affect the host.
     void runtime.service.createDailyBackup().catch((error) => {

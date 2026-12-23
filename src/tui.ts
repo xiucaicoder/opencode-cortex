@@ -59,11 +59,11 @@ const plugin: Plugin.Definition = {
           }
         }
       } catch {
-        await ctx.ui.dialog.alert({ title: "记忆管理", message: "无法读取项目记忆，请检查插件是否已重启" });
+        await ctx.ui.dialog.alert({ title: "记忆管理", message: "无法读取共享记忆，请检查插件是否已重启" });
       } finally { opened = false; }
     }
     ctx.keymap.layer(() => ({ mode: "global", commands: [{
-      id: "cortex.memory", palette: true, group: "Cortex", title: "管理项目记忆", slash: { name: "memory" },
+      id: "cortex.memory", palette: true, group: "Cortex", title: "管理跨项目记忆", slash: { name: "memory" },
       run: () => {
         const route = ctx.ui.router.current();
         return open(route.type === "session" ? route.sessionID : undefined);

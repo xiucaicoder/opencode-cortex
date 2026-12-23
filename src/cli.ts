@@ -92,7 +92,7 @@ async function cmdList(cwd: string, args: string[]): Promise<number> {
       console.log(
         `[${row.id}] v${row.version} ${row.title} (${row.category}, ${row.status})\n` +
           `${row.content}\n` +
-          `来源: ${row.source}${row.source_ref ? " · " + row.source_ref : ""}\n` +
+          `来源项目: ${row.project_name || project.name} · ${row.source}${row.source_ref ? " · " + row.source_ref : ""}\n` +
           `更新时间: ${new Date(Number(row.updated_at)).toLocaleString()}\n`
       );
     }
@@ -331,7 +331,7 @@ async function cmdAudit(cwd: string, args: string[]): Promise<number> {
   }
   try {
     await store.open();
-    const memories = await store.listActive();
+    const memories = (await store.listActive()).filter(m => store.isLocal(m));
     const stats = await store.getRecallStats();
     const issues = auditMemories(project.root, memories, stats, {
       staleDays,

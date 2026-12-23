@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { MemoryStore } from "./store.js";
@@ -5,7 +6,7 @@ import type { MemoryStore } from "./store.js";
 const KEEP = 7;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** One backup file per project per day, named `<project hash>-YYYY-MM-DD.db`. */
+/** One backup file per database per day, named `<database>-YYYY-MM-DD.db`. */
 export function backupFileName(dbPath: string, now: Date): string {
   return `${basename(dbPath, ".db")}-${now.toISOString().slice(0, 10)}.db`;
 }
@@ -44,7 +45,7 @@ export async function createDailyBackup(
   const file = join(backupsDir, backupFileName(dbPath, now));
   if (existsSync(file)) return false;
   mkdirSync(backupsDir, { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
+  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   rmSync(temp, { force: true });
   try {
     await store.snapshotTo(temp);

@@ -16,7 +16,7 @@ export const DEFAULT_EMBEDDING_DIMENSIONS = 768;
 export const PROJECT_MARKER = ".opencode-cortex-project";
 
 export interface CortexConfig {
-  /** Directory holding the per-project databases, logs and model cache. */
+  /** Directory holding the shared database, logs and model cache. */
   storagePath: string;
   /** Local transformers.js ONNX model id or local path. */
   embeddingModel: string;

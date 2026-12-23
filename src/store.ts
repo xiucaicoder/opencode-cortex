@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { MemoryError } from "./errors.js";
+import { migrateProjects } from "./migrate.js";
 import { log } from "./logger.js";
 
 export const CATEGORIES = [
@@ -22,6 +23,8 @@ export type MemoryStatus = "active" | "archived";
 export type MemoryKind = "knowledge" | "experience" | "script";
 
 export interface MemoryRecord {
+  project_id?: string;
+  project_name?: string;
   kind?: MemoryKind;
   id: string;
   title: string;
@@ -52,6 +55,8 @@ export interface NearestMemory {
 }
 
 export interface StoreOptions {
+  projectKey?: string;
+  projectName?: string;
   dbPath: string;
   dimensions: number;
   model: string;
@@ -157,6 +162,7 @@ function readKind(row: Record<string, unknown>): MemoryKind {
 function rowToRecord(row: Record<string, unknown>): MemoryRecord {
   return {
     kind: readKind(row),
+    project_id: String(row.project_id ?? ""), project_name: String(row.project_name ?? ""),
     id: String(row.id),
     title: String(row.title),
     category: String(row.category) as MemoryCategory,
@@ -287,7 +293,7 @@ export function tokenizeQuery(text: string): string[] {
 }
 
 /**
- * One SQLite/Turso database per project. Schema v1 is created from scratch;
+ * One SQLite/Turso database per storage directory. Schema v1 is created from scratch;
  * pre-existing databases with unknown schema are refused, never migrated.
  */
 export class MemoryStore {
@@ -296,6 +302,7 @@ export class MemoryStore {
   private transaction: Transaction | null = null;
   private readOnlySchema?: {
     hasKind: boolean;
+    hasProject: boolean;
     hasMeta: boolean;
     hasConflicts: boolean;
     hasRecallFlag: boolean;
@@ -305,6 +312,11 @@ export class MemoryStore {
   };
 
   constructor(private readonly options: StoreOptions) {}
+
+  private get scope() { return this.options.projectKey ?? ""; }
+  private get prefix() { return this.scope ? this.scope + ":" : ""; }
+  isLocal(record: { project_id?: string }) { return (record.project_id ?? "") === this.scope; }
+  migrationFailures = 0;
 
   async open(): Promise<void> {
     await this.connection();
@@ -355,7 +367,7 @@ export class MemoryStore {
       await db.exec(`VACUUM INTO '${path.replace(/'/g, "''")}'`);
       return;
     }
-    const target = new MemoryStore({ ...this.options, dbPath: path });
+    const target = new MemoryStore({ ...this.options, dbPath: path, projectKey: undefined });
     try {
       const targetDb = await target.connection();
       await db.exec("BEGIN");
@@ -411,8 +423,9 @@ export class MemoryStore {
           const hasConflicts = tables.has("memory_conflicts");
           const hasRecallFlag = hasConflicts && (await db.all("PRAGMA table_info(memory_conflicts)"))
             .some(row => row.name === "blocks_recall");
+          const fields = new Set((await db.all("PRAGMA table_info(memories)")).map(row => row.name));
           this.readOnlySchema = {
-            hasKind: (await db.all("PRAGMA table_info(memories)")).some(row => row.name === "kind"),
+            hasKind: fields.has("kind"), hasProject: fields.has("project_id"),
             hasMeta: tables.has("project_meta"),
             hasConflicts,
             hasRecallFlag,
@@ -422,6 +435,7 @@ export class MemoryStore {
           };
         } else {
           await this.initialize(db);
+          if (this.scope) this.migrationFailures = await migrateProjects(db, this.options);
         }
       } catch (error) {
         await db.close();
@@ -456,6 +470,7 @@ export class MemoryStore {
         CREATE TABLE IF NOT EXISTS memories (
           id TEXT PRIMARY KEY,
           title TEXT NOT NULL,
+          project_id TEXT NOT NULL DEFAULT '', project_name TEXT NOT NULL DEFAULT '',
           kind TEXT NOT NULL DEFAULT 'knowledge',
           category TEXT NOT NULL CHECK (category IN ('domain_rule','arch_decision','data_constraint','pitfall')),
           content TEXT NOT NULL,
@@ -624,6 +639,10 @@ export class MemoryStore {
     `);
     await db.transactionAsync(async (tx) => {
       const memories = await tx.all("PRAGMA table_info(memories)") as Array<{ name: string }>;
+      if (!memories.some(c => c.name === "project_id")) {
+        await tx.exec("ALTER TABLE memories ADD COLUMN project_id TEXT NOT NULL DEFAULT ''");
+        await tx.exec("ALTER TABLE memories ADD COLUMN project_name TEXT NOT NULL DEFAULT ''");
+      }
       if (!memories.some(c => c.name === "kind")) {
         // Only a stored snapshot qualifies as a script. Keep versions and vectors intact.
         await tx.exec("ALTER TABLE memories ADD COLUMN kind TEXT NOT NULL DEFAULT 'knowledge'");
@@ -696,50 +715,57 @@ export class MemoryStore {
     return row?.value ?? null;
   }
 
+  // Overview and Dreaming depend on the current project's source sessions.
+  private metaKey(key: string) {
+    return key === "overview" || key.startsWith("dream.") ? this.prefix + key : key;
+  }
+
   async getMeta(key: string): Promise<string | null> {
     const db = await this.query();
     if (this.readOnlySchema?.hasMeta === false) return null;
-    return this.getMetaWith(db, key);
+    return this.getMetaWith(db, this.metaKey(key));
   }
 
   async setMeta(key: string, value: string): Promise<void> {
     const db = await this.query();
     await db.run(
       "INSERT INTO project_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-      key,
+      this.metaKey(key),
       value
     );
   }
 
   async recordProject(info: { identity: string; root: string; name: string }): Promise<void> {
+    if (this.scope) return this.setMeta("project." + this.scope, JSON.stringify(info));
     await this.setMeta("project_identity", info.identity);
     await this.setMeta("project_path", info.root);
     await this.setMeta("project_name", info.name);
   }
 
   async pendingJobs(): Promise<ExtractionJob[]> {
-    return (await this.query()).all("SELECT * FROM extraction_queue ORDER BY due") as Promise<ExtractionJob[]>;
+    const jobs = await (await this.query()).all("SELECT * FROM extraction_queue WHERE session_id LIKE ? ORDER BY due", this.prefix + "%") as ExtractionJob[];
+    return jobs.map(job => ({ ...job, session_id: job.session_id.slice(this.prefix.length) }));
   }
 
   async enqueue(job: ExtractionJob): Promise<void> {
     await (await this.query()).run(
       "INSERT OR REPLACE INTO extraction_queue(session_id, token, due, retries, model) VALUES (?, ?, ?, ?, ?)",
-      job.session_id, job.token, job.due, job.retries, job.model
+      this.prefix + job.session_id, job.token, job.due, job.retries, job.model
     );
   }
 
   async reschedule(job: ExtractionJob): Promise<boolean> {
     const result = await (await this.query()).run(
       "UPDATE extraction_queue SET due=?, retries=? WHERE session_id=? AND token=?",
-      job.due, job.retries, job.session_id, job.token
+      job.due, job.retries, this.prefix + job.session_id, job.token
     );
     return Number(result.changes) > 0;
   }
 
   async removeJob(id: string, token?: string): Promise<void> {
     const db = await this.query();
-    if (token) await db.run("DELETE FROM extraction_queue WHERE session_id=? AND token=?", id, token);
-    else await db.run("DELETE FROM extraction_queue WHERE session_id=?", id);
+    if (token) await db.run("DELETE FROM extraction_queue WHERE session_id=? AND token=?", this.prefix + id, token);
+    else await db.run("DELETE FROM extraction_queue WHERE session_id=?", this.prefix + id);
   }
 
   async recordActivity(kind: "learn" | "ok" | "failed" | "hit" | "miss" | "recall_error" | "dry",
@@ -781,7 +807,7 @@ export class MemoryStore {
       `SELECT last_extracted_message_id, last_extracted_offset, last_extracted_at, attempt_target_id,
               failed_attempts, failed_at
        FROM session_state WHERE session_id = ?`,
-      sessionID
+      this.prefix + sessionID
     )) as Partial<SessionState> | null;
     return {
       last_extracted_message_id: row?.last_extracted_message_id ?? null,
@@ -808,7 +834,7 @@ export class MemoryStore {
          attempt_target_id = NULL,
          failed_attempts = 0,
          failed_at = NULL`,
-      sessionID,
+      this.prefix + sessionID,
       cursor.messageId,
       cursor.offset,
       at
@@ -836,7 +862,7 @@ export class MemoryStore {
          attempt_target_id = excluded.attempt_target_id,
          failed_attempts = excluded.failed_attempts,
          failed_at = excluded.failed_at`,
-      sessionID,
+      this.prefix + sessionID,
       targetMessageID,
       attempts,
       at
@@ -857,8 +883,8 @@ export class MemoryStore {
     await db.run(
       `INSERT INTO memories (
         id, title, category, content, related_files, source, source_ref,
-        status, review_note, version, created_at, updated_at, kind, vector
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, 1, ?, ?, ?, vector32(?))`,
+        status, review_note, version, created_at, updated_at, kind, project_id, project_name, vector
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, 1, ?, ?, ?, ?, ?, vector32(?))`,
       record.id,
       record.title,
       record.category,
@@ -870,6 +896,7 @@ export class MemoryStore {
       record.created_at,
       record.updated_at,
       record.kind ?? (record.category === "pitfall" ? "experience" : "knowledge"),
+      this.scope, this.options.projectName ?? "",
       JSON.stringify(Array.from(vector))
     );
   }
@@ -931,12 +958,12 @@ export class MemoryStore {
       `UPDATE memories
        SET status = 'archived', version = version + 1, updated_at = ?
        WHERE status = 'active'
-         AND review_note = 'tentative'
+         AND project_id = ? AND review_note = 'tentative'
          AND COALESCE(
            (SELECT last_recalled_at FROM memory_stats WHERE memory_id = memories.id),
            created_at
          ) < ?`,
-      now,
+      now, this.scope,
       cutoffTimestamp
     );
     return Number(result.changes);
@@ -971,7 +998,7 @@ export class MemoryStore {
       WHERE m.status = 'active' ORDER BY c.created_at DESC`) as Promise<MemoryConflict[]>;
   }
 
-  async listConflictSummaries(): Promise<ConflictSummary[]> {
+  async listConflictSummaries(localOnly = false): Promise<ConflictSummary[]> {
     const db = await this.query();
     if (this.readOnlySchema?.hasConflicts === false) return [];
     const recallExpr = this.readOnlySchema?.hasRecallFlag === false ? "0" : "MAX(c.blocks_recall)";
@@ -979,9 +1006,9 @@ export class MemoryStore {
       `SELECT m.id, m.version, m.title, COUNT(*) AS candidate_count, ${recallExpr} AS blocks_recall
        FROM memory_conflicts c
        JOIN memories m ON m.id = c.memory_id AND m.version = c.memory_version
-       WHERE m.status = 'active'
+       WHERE m.status = 'active' ${localOnly ? "AND m.project_id=?" : ""}
        GROUP BY m.id, m.version, m.title
-       ORDER BY MAX(c.created_at) DESC`
+       ORDER BY MAX(c.created_at) DESC`, ...(localOnly ? [this.scope] : [])
     )) as Array<Record<string, unknown>>;
     return rows.map((row) => ({
       id: String(row.id),
@@ -1060,11 +1087,11 @@ export class MemoryStore {
     const rows = (await db.all(
       `SELECT session_id, last_extracted_message_id, last_extracted_offset, last_extracted_at,
               attempt_target_id, failed_attempts, failed_at
-       FROM session_state
-       ORDER BY COALESCE(failed_at, last_extracted_at, 0) DESC`
+       FROM session_state WHERE session_id LIKE ?
+       ORDER BY COALESCE(failed_at, last_extracted_at, 0) DESC`, this.prefix + "%"
     )) as Array<Record<string, unknown>>;
     return rows.map((row) => ({
-      session_id: String(row.session_id),
+      session_id: String(row.session_id).slice(this.prefix.length),
       last_extracted_message_id: row.last_extracted_message_id == null ? null : String(row.last_extracted_message_id),
       last_extracted_offset: Number(row.last_extracted_offset ?? 0),
       last_extracted_at: row.last_extracted_at == null ? null : Number(row.last_extracted_at),
@@ -1094,9 +1121,9 @@ export class MemoryStore {
     const eligible = `status='active' AND kind <> 'script' AND source='auto' AND review_note IS NULL
       AND NOT EXISTS (SELECT 1 FROM memory_conflicts c
         WHERE c.memory_id=memories.id AND c.memory_version=memories.version)`;
-    const rows = await db.all(`SELECT * FROM memories WHERE ${eligible}
+    const rows = await db.all(`SELECT * FROM memories WHERE ${eligible} AND project_id=?
       AND (updated_at > ? OR (updated_at = ? AND id > ?)) AND updated_at < ?
-      ORDER BY updated_at, id LIMIT 10`, after, after, afterId, before) as Record<string, unknown>[];
+      ORDER BY updated_at, id LIMIT 10`, this.scope, after, after, afterId, before) as Record<string, unknown>[];
     const pairs: [MemoryRecord, MemoryRecord][] = [];
     const used = new Set<string>();
     for (const row of rows) {
@@ -1104,8 +1131,8 @@ export class MemoryStore {
       if (used.has(a.id)) continue;
       const neighbors = await db.all(`SELECT *, 1 - vector_distance_cos(vector,
         (SELECT vector FROM memories WHERE id=?)) AS score FROM memories
-        WHERE ${eligible} AND category=? AND kind=? AND id<>?
-        ORDER BY (title = ?) DESC, score DESC, id LIMIT 12`, a.id, a.category, a.kind!, a.id, a.title) as Record<string, unknown>[];
+        WHERE ${eligible} AND category=? AND kind=? AND project_id=? AND id<>?
+        ORDER BY (title = ?) DESC, score DESC, id LIMIT 12`, a.id, a.category, a.kind!, a.project_id!, a.id, a.title) as Record<string, unknown>[];
       const match = neighbors.find(b => Number(b.score) >= threshold && !used.has(String(b.id)));
       if (!match) continue;
       const b = rowToRecord(match);
@@ -1127,10 +1154,11 @@ export class MemoryStore {
               CASE WHEN ${AVAILABLE_MEMORY} THEN 1 ELSE 0 END AS available,
               1 - vector_distance_cos(vector, vector32(?)) AS similarity
        FROM memories
-       WHERE status = 'active' AND kind ${script ? "=" : "<>"} 'script'
+       WHERE status = 'active' AND project_id = ? AND kind ${script ? "=" : "<>"} 'script'
        ORDER BY vector_distance_cos(vector, vector32(?)) ASC
        LIMIT ?`,
       json,
+      this.scope,
       json,
       limit
     )) as Array<Record<string, unknown>>;
@@ -1170,21 +1198,20 @@ export class MemoryStore {
 
     const db = await this.connection();
     const json = JSON.stringify(Array.from(vector));
-    const active = includeConflicts ? "status = 'active'" : AVAILABLE_MEMORY;
+    const active = includeConflicts ? "status = 'active' AND project_id = ?" : AVAILABLE_MEMORY;
+    const scopeArgs = includeConflicts ? [this.scope] : [];
     const candidateLimit = Math.max(limit * 4, 30);
     const candidateIds = new Set<string>();
 
-    const vectorRows = (await db.all(
-      `SELECT id
-       FROM memories
-       WHERE ${active}
-       ORDER BY vector_distance_cos(vector, vector32(?)) ASC
-       LIMIT ?`,
-      json,
-      candidateLimit
-    )) as Array<{ id?: string }>;
-    for (const row of vectorRows) {
-      if (row.id) candidateIds.add(String(row.id));
+    // A busy shared store must not crowd local candidates out before reranking.
+    const localPool = Boolean(this.scope) && !includeConflicts;
+    for (const local of localPool ? [false, true] : [false]) {
+      const vectorRows = await db.all(
+        `SELECT id FROM memories WHERE ${active}${local ? " AND project_id = ?" : ""}
+         ORDER BY vector_distance_cos(vector, vector32(?)) ASC LIMIT ?`,
+        ...scopeArgs, ...(local ? [this.scope] : []), json, local ? limit : candidateLimit
+      );
+      for (const row of vectorRows) candidateIds.add(String(row.id));
     }
 
     const tokens = tokenize(query);
@@ -1195,7 +1222,7 @@ export class MemoryStore {
          WHERE ${active}
            AND (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' OR related_files LIKE ? ESCAPE '\\')
          LIMIT ?`,
-        pattern,
+        ...scopeArgs, pattern,
         pattern,
         pattern,
         candidateLimit
@@ -1212,9 +1239,9 @@ export class MemoryStore {
       const filePattern = `%${escapeLike(stem.length >= 3 ? stem : base)}%`;
       const fileRows = (await db.all(
         `SELECT id FROM memories
-         WHERE ${active} AND related_files != '[]' AND lower(related_files) LIKE ? ESCAPE '\\'
+         WHERE ${active} AND project_id = ? AND related_files != '[]' AND lower(related_files) LIKE ? ESCAPE '\\'
          LIMIT ?`,
-        filePattern,
+        ...scopeArgs, this.scope, filePattern,
         candidateLimit
       )) as Array<{ id?: string }>;
       for (const row of fileRows) {
@@ -1230,7 +1257,7 @@ export class MemoryStore {
        FROM memories
        WHERE ${active} AND id IN (${placeholders})`,
       json,
-      ...ids
+      ...scopeArgs, ...ids
     )) as Array<Record<string, unknown>>;
 
     interface ScoredCandidate {
@@ -1289,7 +1316,7 @@ export class MemoryStore {
         bm25 += idf * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * doc.docLen) / avgDocLen)));
       }
       const keywordCoverage = hasKeyword ? matchedTokens / tokens.length : 0;
-      const fileMatched = relatedFile ? filePathMatches(doc.record.related_files, relatedFile) : false;
+      const fileMatched = relatedFile && this.isLocal(doc.record) ? filePathMatches(doc.record.related_files, relatedFile) : false;
       const baseRelevance = hasKeyword
         ? doc.vectorSim * 0.65 + keywordCoverage * 0.35
         : doc.vectorSim;
@@ -1326,7 +1353,7 @@ export class MemoryStore {
         (bm25Rank !== undefined ? 1 / (RRF_K + bm25Rank) : 0) +
         (item.fileMatched ? 1 / 40 : 0);
       const penalty = item.record.review_note === "tentative" ? tentativePenalty : 1;
-      return { ...item, rrf: baseRrf * penalty };
+      return { ...item, rrf: baseRrf * penalty * (this.isLocal(item.record) ? 1.08 : 1) };
     });
 
     fused.sort((a, b) => b.rrf - a.rrf || b.relevance - a.relevance);
@@ -1352,10 +1379,10 @@ export class MemoryStore {
     const candidateLimit = Math.max(limit * 6, 30);
     const rows = (await db.all(
       `SELECT * FROM memories
-       WHERE ${AVAILABLE_MEMORY} AND related_files != '[]' AND lower(related_files) LIKE ? ESCAPE '\\'
+       WHERE ${AVAILABLE_MEMORY} AND project_id = ? AND related_files != '[]' AND lower(related_files) LIKE ? ESCAPE '\\'
        ORDER BY updated_at DESC
        LIMIT ?`,
-      filePattern,
+      this.scope, filePattern,
       candidateLimit
     )) as Array<Record<string, unknown>>;
 
@@ -1382,19 +1409,21 @@ export class MemoryStore {
     return hits.slice(0, limit);
   }
 
-  async listActiveTitles(limit: number): Promise<Array<Pick<MemoryRecord, "id" | "category" | "title" | "kind">>> {
+  async listActiveTitles(limit: number): Promise<Array<Pick<MemoryRecord, "id" | "category" | "title" | "kind" | "project_name" | "project_id">>> {
     const db = await this.connection();
+    const scoped = this.readOnlySchema?.hasProject !== false;
     const rows = (await db.all(
-      `SELECT id, category, title${this.readOnlySchema?.hasKind === false ? "" : ", kind"} FROM memories
+      `SELECT id, category, title${this.readOnlySchema?.hasKind === false ? "" : ", kind"}${scoped ? ", project_name, project_id" : ""} FROM memories
        WHERE ${AVAILABLE_MEMORY}
-       ORDER BY created_at ASC, id ASC
+       ORDER BY ${scoped ? "(project_id = ?) DESC," : ""} created_at ASC, id ASC
        LIMIT ?`,
-      limit
+      ...(scoped ? [this.scope] : []), limit
     )) as Array<Record<string, unknown>>;
     return rows.map((row) => ({
       id: String(row.id),
       category: String(row.category) as MemoryCategory,
       kind: readKind(row),
+      project_id: String(row.project_id ?? ""), project_name: String(row.project_name ?? ""),
       title: String(row.title),
     }));
   }

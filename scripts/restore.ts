@@ -2,7 +2,7 @@
  * Restore a project database from a daily backup file.
  *
  * Usage:
- *   bun run scripts/restore.ts <backup.db>              # restore into the current project
+ *   bun run scripts/restore.ts <backup.db>              # restore into the shared store
  *   bun run scripts/restore.ts <backup.db> --to <path>  # restore into an explicit database path
  *
  * An existing target requires --force; it is kept as <target>.pre-restore.bak.
@@ -10,7 +10,7 @@
  * related_files) and every stored vector is preserved.
  */
 import { copyFileSync, existsSync, renameSync, rmSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { connect } from "@tursodatabase/database";
 import { loadConfig } from "../src/config.js";
 import { resolveEncryption } from "../src/encryption.js";
@@ -39,6 +39,16 @@ async function main(): Promise<void> {
   const config = loadConfig(process.cwd());
   const encryption = config.databaseEncryptionEnabled ? resolveEncryption(config) : undefined;
   const dbPath = target ? resolve(target) : resolveProject(process.cwd(), config.storagePath).dbPath;
+  if (basename(dbPath) === "shared.db") {
+    const check = await connect(source, { readonly: true, fileMustExist: true, experimental: ["encryption"],
+      ...(encryption ? { encryption } : {}) });
+    try {
+      const columns = await check.all("PRAGMA table_info(memories)");
+      if (!columns.some(c => c.name === "project_id")) {
+        throw new Error("不能用单项目备份覆盖共享库。请通过 --to 恢复到独立文件。");
+      }
+    } finally { await check.close(); }
+  }
   if (dbPath === source) {
     console.error("备份文件与目标库是同一个文件");
     process.exitCode = 1;

@@ -38,6 +38,7 @@ export function reportText(r: Report, state?: Activity) {
   const breakdown = Object.entries(d.rejected).map(([k, v]) => k + " ×" + v).join(" · ");
   const next = r.next > Date.now() ? stamp(r.next) + " 后空闲时" : "满足空闲条件时";
   return [
+    r.migrationFailures ? `有 ${r.migrationFailures} 个旧库未合并，检查日志、密钥及模型设置后重启重试` : "",
     state && `本会话 · ${activityLine(state)} · 召回 ${state.recalled} 条 · 新增 ${state.added} · 更新 ${state.updated}`,
     state?.title && "最近新增 · " + state.title,
     state?.detail && "最近提取 · " + explain(state.detail),
@@ -112,7 +113,7 @@ export function filterEntries(items: Entry[], filter: Filter, query = "") {
       (filter === "recalled" && m.lastRecalledAt)));
   if (filter === "recalled") rows.sort((a, b) => b.lastRecalledAt! - a.lastRecalledAt!);
   return !q ? rows : rows.filter(m =>
-    [m.title, m.content, m.source, m.source_ref, m.sessionTitle, ...m.related_files]
+    [m.title, m.content, m.project_name, m.project_id, m.source, m.source_ref, m.sessionTitle, ...m.related_files]
       .join(" ").toLowerCase().includes(q));
 }
 
