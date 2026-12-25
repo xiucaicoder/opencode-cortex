@@ -20,14 +20,21 @@ const script = {...experience,kind:"script",script_path:filePath};
 async function fixture(messages: RawSessionMessage[], strict = false) {
   const r = createTestRuntime();
   const tools = new Map<string, {execute: (a: object,c: object) => Promise<{content:string}>}>();
-  const ctx = {tool:{transform:(fn:Function) => fn({add:(t:any)=>tools.set(t.name,t)})}} as unknown as Context;
+  let after: (event: object) => Promise<void>;
+  const ctx = {tool:{hook: (name: string, fn: typeof after) => {
+    if (name === "execute.after") after = fn;
+  }, transform:(fn:Function) => fn({add:(t:any)=>tools.set(t.name,t)})}} as unknown as Context;
   const learned: string[] = [];
   await registerMemoryTools(ctx, r.service, {getMessages:async()=>messages, blockedPatterns:[], onWrite:()=>{},
     onLearn: (_,entry)=>learned.push(entry.id), verifyMutate: strict});
   async function call(args: object, name = "memory_mutate") {
     return JSON.parse((await tools.get(name)!.execute(args, {sessionID:"s",messageID:"a"})).content);
   }
-  return {...r,call,learned};
+  async function receipt(fields: object = {}) {
+    await after({ sessionID: "s", messageID: "a", codemode: true, tool: "read", status: "completed",
+      result: { content: [{ type: "text", text: "检查成功" }] }, ...fields });
+  }
+  return {...r,call,learned,receipt};
 }
 
 test("learn records tentative experience immediately, without touching the idle cursor", async () => {
@@ -126,5 +133,36 @@ test("a verified script can coexist with similar experience and keeps its attach
     expect((await r.store.getById(id))?.kind).toBe("script");
     expect((await r.service.script(id)).code).toBe(code);
     expect((await r.store.listActiveTitles(10)).map(m => m.kind).sort()).toEqual(["experience", "script"]);
+  } finally { await r.cleanup(); }
+});
+
+test("learn sees completed nested tool results while the calling execute is still running", async () => {
+  const wrapper = { type: "tool", name: "execute", state: {
+    status: "running", input: { code: "await tools.read({}); await tools.memory_mutate({})" },
+  } };
+  const r = await fixture([user, assistant(wrapper)]);
+  try {
+    await r.receipt();
+    expect(await r.call(experience)).toMatchObject({ success: true, tentative: true });
+    expect((await r.store.listActive())[0]?.source_ref).toBe("opencode-session:s/message:a");
+  } finally { await r.cleanup(); }
+});
+
+test("wrapper code, printed text, memory tools and other messages cannot certify learn", async () => {
+  const wrapper = tool("execute", { code: 'console.log("检查成功")' }, "检查成功");
+  const r = await fixture([user, assistant(wrapper)]);
+  try {
+    await r.receipt({ sessionID: "other" });
+    await r.receipt({ messageID: "earlier" });
+    await r.receipt({ tool: "memory_search" });
+    await r.receipt({ tool: "memory_mutate" });
+    await r.receipt({ codemode: false });
+    expect((await r.call(experience)).success).toBe(false);
+    await r.receipt({ status: "error" });
+    expect((await r.call(experience)).success).toBe(false);
+    await r.receipt();
+    await r.receipt({ tool: "shell", status: "error" });
+    expect((await r.call(experience)).success).toBe(false);
+    expect(await r.store.countActive()).toBe(0);
   } finally { await r.cleanup(); }
 });

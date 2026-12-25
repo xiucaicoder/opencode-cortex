@@ -1,4 +1,4 @@
-import { learn, type LearnArgs } from "./learning.js";
+import { learn, ToolReceipts, type LearnArgs } from "./learning.js";
 import type { Snapshot } from "./activity.js";
 import type { Context } from "@opencode/plugin/promise/plugin";
 import {
@@ -112,6 +112,17 @@ function logToolError(tool: string, error: unknown): void {
 }
 
 export async function registerMemoryTools(ctx: Context, service: MemoryService, deps: ToolWriteDeps): Promise<void> {
+  const receipts = new ToolReceipts();
+  if (service.learningEnabled && !deps.verifyMutate && deps.mutateEnabled !== false) {
+    await ctx.tool.hook?.("execute.after", async event => {
+      // codemode is supplied by newer hosts, absent in older SDK typings.
+      if (!("codemode" in event) || event.codemode !== true) return;
+      const content = event.status === "completed" ? event.result.content : undefined;
+      const text = typeof content === "string" ? content :
+        content?.flatMap(p => p.type === "text" ? [p.text] : []).join("\n") ?? "";
+      receipts.record(event.sessionID, event.messageID, event.tool, event.status, text, deps.blockedPatterns);
+    });
+  }
   await ctx.tool.transform((editor) => {
     editor.add({
       name: "memory_search",
@@ -156,7 +167,7 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
         try {
           if (args.action === "learn") {
             if (!enabled) throw new MemoryError("learning_disabled", "主动学习已关闭");
-            const { result, entry } = await learn(service, args, await deps.getMessages(context.sessionID), context, deps.blockedPatterns);
+            const { result, entry } = await learn(service, args, await deps.getMessages(context.sessionID), context, deps.blockedPatterns, receipts);
             deps.onLearn?.(context.sessionID, entry);
             return { content: JSON.stringify({ ...result, tentative: true }) };
           }
