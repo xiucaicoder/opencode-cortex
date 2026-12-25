@@ -286,9 +286,6 @@ export class MemoryService {
       relatedFile,
       tentativeScorePenalty: this.config.tentative.enabled ? this.config.tentative.scorePenalty : 1,
     });
-    if (hits.length > 0) {
-      await this.store.recordRecalls(hits.map((hit) => hit.id)).catch(() => {});
-    }
     return hits.map(toHit);
   }
 
@@ -300,10 +297,12 @@ export class MemoryService {
     const safeLimit = Math.max(1, Math.min(20, Math.trunc(this.config.autoRecall.maxItems || 3)));
     const penalty = this.config.tentative.enabled ? this.config.tentative.scorePenalty : 1;
     const hits = await this.store.findByRelatedFile(trimmed, safeLimit, penalty);
-    if (hits.length > 0) {
-      await this.store.recordRecalls(hits.map((hit) => hit.id)).catch(() => {});
-    }
     return hits.map(toHit);
+  }
+
+  /** Only injected versions count toward usage and tentative retention. */
+  async recordAutoRecall(ids: string[]): Promise<void> {
+    await this.store.recordRecalls(ids).catch(() => {});
   }
 
   /** Archive stale tentative entries that have not been recalled within ttlDays. */

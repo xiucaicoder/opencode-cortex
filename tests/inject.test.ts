@@ -302,3 +302,42 @@ describe("memory context injection", () => {
     }
   });
 });
+
+it("injects each version once per session, replays old turns and resets after compaction", async () => {
+  const r = createTestRuntime();
+  try {
+    const input = { title: "网关续期", category: "pitfall", content: "上传材料后检查任务状态", related_files: ["src/gateway.ts"] };
+    const saved = await r.service.mutate({ action: "add", ...input });
+    const cache = new TurnRecallCache();
+    const ask = async (id: string, sessionID = "s") => {
+      const messages = [{ id, role: "user", content: [{ type: "text", text: "网关续期怎么操作" }] }];
+      await applyAutoRecallToMessages({ sessionID, messages, service: r.service, turnRecallCache: cache, maxItems: 3, maxChars: 1200 });
+      return messages[0]!.content[1]?.text;
+    };
+    const original = await ask("first");
+    expect(original).toContain(input.content);
+    expect(await ask("second")).toBeUndefined();
+    const fileTurn = async (id: string) => {
+      const messages: ContextMessageLike[] = [
+        { id: "second", role: "user", content: [{ type: "text", text: "网关续期怎么操作" }] },
+        { role: "assistant", content: [{ type: "tool-call", id, name: "read_file", input: { path: "src/gateway.ts" } }] },
+        { role: "tool", content: [{ type: "tool-result", id, name: "read_file", result: { type: "text", value: "data" } }] },
+      ];
+      await applyAutoRecallToMessages({ sessionID: "s", messages, service: r.service, turnRecallCache: cache, maxItems: 3, maxChars: 1200 });
+      return JSON.stringify(messages[2]);
+    };
+    expect(await fileTurn("old")).not.toContain("recalled_memory");
+    expect(await ask("first")).toBe(original);
+    expect((await r.service.getRecallStats()).get(saved.id)?.recallCount).toBe(1);
+    expect(await ask("first", "other")).toBe(original);
+    const content = "上传材料后核对审批人";
+    await r.service.mutate({ ...input, action: "update", id: saved.id, version: 1, content }, "human");
+    expect(await fileTurn("new")).toContain(content);
+    expect(await ask("third")).toBeUndefined();
+    expect(await ask("first")).toBe(original);
+    expect(await ask("fourth")).toBeUndefined();
+    cache.clear("s");
+    expect(await ask("fifth")).toContain(content);
+    expect((await r.service.getRecallStats()).get(saved.id)?.recallCount).toBe(4);
+  } finally { await r.cleanup(); }
+});

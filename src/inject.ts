@@ -83,7 +83,7 @@ export function extractFileHint(text: string): string | undefined {
  */
 export class TurnRecallCache {
   private readonly sessions = new Map<string, Map<string, string>>();
-  private readonly seenIds = new Map<string, Set<string>>();
+  private readonly seenVersions = new Map<string, Map<string, number>>();
 
   has(sessionID: string, turnKey: string): boolean {
     return this.sessions.get(sessionID)?.has(turnKey) ?? false;
@@ -102,29 +102,24 @@ export class TurnRecallCache {
     map.set(turnKey, block);
   }
 
-  hasSeenMemory(sessionID: string, memoryID: string): boolean {
-    return this.seenIds.get(sessionID)?.has(memoryID) ?? false;
+  hasSeenMemory(sessionID: string, hit: MemoryHit): boolean {
+    return this.seenVersions.get(sessionID)?.get(hit.id) === hit.version;
   }
 
-  markSeenMemories(sessionID: string, memoryIDs: Iterable<string>): void {
-    let set = this.seenIds.get(sessionID);
-    if (!set) {
-      set = new Set<string>();
-      this.seenIds.set(sessionID, set);
-    }
-    for (const id of memoryIDs) {
-      if (id) set.add(id);
-    }
+  markSeenMemories(sessionID: string, hits: MemoryHit[]): void {
+    const versions = this.seenVersions.get(sessionID) ?? new Map<string, number>();
+    for (const hit of hits) versions.set(hit.id, hit.version);
+    this.seenVersions.set(sessionID, versions);
   }
 
   clear(sessionID: string): void {
     this.sessions.delete(sessionID);
-    this.seenIds.delete(sessionID);
+    this.seenVersions.delete(sessionID);
   }
 
   clearAll(): void {
     this.sessions.clear();
-    this.seenIds.clear();
+    this.seenVersions.clear();
   }
 }
 
@@ -256,6 +251,7 @@ export function appendRecallToToolMessage<T extends { role: string; content: unk
 export interface AutoRecallService {
   searchForAutoRecall(query: string, relatedFile?: string): Promise<MemoryHit[]>;
   recallByFile(relatedFile: string): Promise<MemoryHit[]>;
+  recordAutoRecall?(ids: string[]): Promise<void>;
 }
 
 export interface ContextMessageLike {
@@ -341,13 +337,16 @@ export async function applyAutoRecallToMessages<T extends ContextMessageLike>(pa
 
     const started = Date.now();
     const fileHint = extractFileHint(userText);
-    const hits = await service.searchForAutoRecall(userText, fileHint);
+    const hits = (await service.searchForAutoRecall(userText, fileHint))
+      .filter(hit => !turnRecallCache.hasSeenMemory(sessionID, hit));
     const { block, includedIds, entries } = formatAutoRecallBlock(hits, maxChars);
     const ms = Date.now() - started;
     turnRecallCache.set(sessionID, turnKey, block);
     if (block) {
-      turnRecallCache.markSeenMemories(sessionID, includedIds);
       messages[index] = appendRecallToContextUserMessage(msg, block);
+      if (messages[index] === msg) continue;
+      turnRecallCache.markSeenMemories(sessionID, hits.slice(0, includedIds.length));
+      await service.recordAutoRecall?.(includedIds);
     }
     params.onUserRecall?.({
       entries, hits: includedIds.length,
@@ -418,7 +417,7 @@ export async function applyAutoRecallToMessages<T extends ContextMessageLike>(pa
       const seenInBatch = new Set<string>();
       const pushHits = (items: MemoryHit[]) => {
         for (const item of items) {
-          if (seenInBatch.has(item.id) || turnRecallCache.hasSeenMemory(sessionID, item.id)) continue;
+          if (seenInBatch.has(item.id) || turnRecallCache.hasSeenMemory(sessionID, item)) continue;
           seenInBatch.add(item.id);
           merged.push(item);
         }
@@ -436,8 +435,11 @@ export async function applyAutoRecallToMessages<T extends ContextMessageLike>(pa
       const ms = Date.now() - started;
       turnRecallCache.set(sessionID, toolKey, block);
       if (block) {
-        turnRecallCache.markSeenMemories(sessionID, includedIds);
-        updatedMsg = appendRecallToToolMessage(updatedMsg, p.id, block);
+        const next = appendRecallToToolMessage(updatedMsg, p.id, block);
+        if (next === updatedMsg) continue;
+        updatedMsg = next;
+        turnRecallCache.markSeenMemories(sessionID, freshHits.slice(0, includedIds.length));
+        await service.recordAutoRecall?.(includedIds);
         params.onActionRecall?.({
           entries, hits: includedIds.length,
           chars: block.length,
