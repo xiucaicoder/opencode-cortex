@@ -468,6 +468,8 @@ export class MemoryService {
     const result = await this.store.inTransaction(async tx => {
       const service = new MemoryService(this.config, this.project, tx, this.embedder);
       try {
+        if (script && await tx.hasScriptSnapshot(JSON.stringify(script)))
+          throw new MemoryError("duplicate", "已有相同脚本快照");
         const saved = await service.add(input, "auto", vector, input, !!script);
         await tx.recordActivity("learn", { added: 1 });
         if (script) await tx.setMeta("script." + saved.id, JSON.stringify(script));
@@ -637,7 +639,8 @@ ${requiredString(input.content, "content")}`);
     cursor: ExtractionCursor,
     next: ExtractionCursor,
     at: number | null,
-    items: AutoMutation[]
+    items: AutoMutation[],
+    scripts?: ReadonlyMap<AutoMutation, ScriptAttachment>
   ): Promise<{ added: number; updated: number; skipped: number; conflicts: number; duplicates: number; additions: Snapshot[]; lastTitle?: string } | null> {
     await this.ready();
 
@@ -672,7 +675,14 @@ ${requiredString(input.content, "content")}`);
       for (const { input, vector } of prepared) {
         try {
           if (input.action === "add") {
-            const saved = await service.add(input, "auto", vector, input);
+            const script = scripts?.get(input);
+            if (script && await store.hasScriptSnapshot(JSON.stringify(script))) {
+              result.duplicates++;
+              result.skipped++;
+              continue;
+            }
+            const saved = await service.add(input, "auto", vector, input, !!script);
+            if (script) await store.setMeta("script." + saved.id, JSON.stringify(script));
             result.additions.push({ id: saved.id, title: input.title, content: input.content });
             result.added++;
             Object.assign(result, { lastTitle: input.title });

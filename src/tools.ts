@@ -1,4 +1,4 @@
-import { learn, ToolReceipts, type LearnArgs } from "./learning.js";
+import { learn, SCRIPT_REUSE, ToolReceipts, type LearnArgs } from "./learning.js";
 import type { Snapshot } from "./activity.js";
 import type { Context } from "@opencode/plugin/promise/plugin";
 import {
@@ -26,7 +26,7 @@ interface ToolWriteDeps {
 const SEARCH_INPUT = {
   type: "object",
   properties: {
-    script_id: { type: "string", description: "按记忆 ID 读取脚本快照，仅读取，不运行。与 query 二选一。" },
+    script_id: { type: "string", description: "按记忆 ID 读取脚本快照，仅返回数据，不执行代码。与 query 二选一。" },
     query: {
       type: "string",
       description: "按业务含义描述要查找的规则、决策、约束或踩坑；不要只写文件名。",
@@ -54,8 +54,8 @@ const mutationSchema = (enabled: boolean) => ({
       description: (enabled ? "learn 主动学习；" : "") + "add 手动新增；update 修改；delete 归档。",
     },
     ...(enabled ? {
-      kind: { type: "string", enum: ["knowledge", "experience", "script"], description: "learn 学习知识、经验或脚本" },
-      script_path: { type: "string", description: "脚本在项目中的路径，必须在本轮先完整写入再成功运行。" },
+      kind: { type: "string", enum: ["knowledge", "experience", "script"], description: "learn 学习知识、经验或脚本；可复用脚本用 script。" },
+      script_path: { type: "string", description: "kind=script 必填。脚本在项目中的路径，必须本轮先用 write 完整写入，再直接运行成功。" },
     } : {}),
     id: { type: "string", description: "update/delete 必填，来自 memory_search。" },
     version: {
@@ -71,7 +71,7 @@ const mutationSchema = (enabled: boolean) => ({
     },
     content: {
       type: "string",
-      description: `最多 ${MAX_CONTENT_CHARS} 字。记录适用范围、关键步骤、约束、验证结果；脚本注明参数和副作用。不记流水账。`,
+      description: `最多 ${MAX_CONTENT_CHARS} 字。记录适用范围、关键步骤、约束、验证结果；脚本注明用途、参数、依赖、验证和副作用。不记流水账。`,
     },
     related_files: {
       type: "array",
@@ -80,7 +80,7 @@ const mutationSchema = (enabled: boolean) => ({
     },
     evidence_quote: {
       type: "string",
-      description: "learn 必须引用本轮工具结果原文或用户陈述。严格模式仅允许用户原话。",
+      description: "learn 必填。引用本轮用户陈述或已完成工具结果原文；脚本引用成功运行输出中的短句。严格模式仅允许用户原话。",
     },
   },
   required: ["action"],
@@ -120,7 +120,8 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
       const content = event.status === "completed" ? event.result.content : undefined;
       const text = typeof content === "string" ? content :
         content?.flatMap(p => p.type === "text" ? [p.text] : []).join("\n") ?? "";
-      receipts.record(event.sessionID, event.messageID, event.tool, event.status, text, deps.blockedPatterns);
+      receipts.record(event.sessionID, event.messageID, event.tool, event.status, text, deps.blockedPatterns, event.input,
+        event.status === "completed" ? event.result.metadata : undefined);
     });
   }
   await ctx.tool.transform((editor) => {
@@ -128,7 +129,7 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
       name: "memory_search",
       options: { codemode: true, pinned: true },
       description:
-        "跨项目检索，当前项目优先。先核对来源项目及适用环境。可查找业务规则、架构决策、数据约束和踩坑记录。在修改业务逻辑、数据结构或状态流转之前，必须先调用本工具确认既有约束，避免只按代码字面实现而违反业务规则。仅返回可用的 active 条目；需要修改或归档时，使用返回的 id 和 version。",
+        "跨项目检索，当前项目优先。先核对来源项目及适用环境。可查找业务规则、架构决策、数据约束、踩坑记录和可复用脚本。写新脚本前先搜索已有脚本，命中后用 script_id 读取快照。" + SCRIPT_REUSE + "在修改业务逻辑、数据结构或状态流转之前，必须先调用本工具确认既有约束，避免只按代码字面实现而违反业务规则。仅返回可用的 active 条目；需要修改或归档时，使用返回的 id 和 version。",
       input: SEARCH_INPUT as unknown as never,
       execute: async (args: { script_id?: string; query?: string; limit?: number; related_file?: string }, context) => {
         const started = Date.now();
@@ -161,7 +162,7 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
       options: { codemode: true, pinned: true },
       description:
         "手动写入/更新/归档项目记忆。add/update/delete 仅限用户明确要求，修改前先查版本，仅修改当前项目条目。" +
-        (enabled ? "任务收尾时主动评估复用价值，调用 learn 新增暂定知识、经验或脚本。不得把未验证的方案当作成功经验。" : ""),
+        (enabled ? "原样复用脚本无需再存。本轮新建并成功验证可复用脚本后，调用 learn(kind=script, script_path, evidence_quote=运行输出原文) 保存；下次同类任务先 memory_search 查找并复用已有脚本，读取快照。" + SCRIPT_REUSE + "发现经本轮证据验证的高价值知识或经验时也主动 learn；不得把未验证的方案当作成功经验。" : ""),
       input: mutationSchema(enabled) as unknown as never,
       execute: async (args: (MutateInput & { evidence_quote?: string }) | LearnArgs, context) => {
         try {

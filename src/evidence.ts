@@ -105,6 +105,9 @@ export function compatibleEvidence(content: string, quote: string): boolean {
   const numbers = (text: string) => text.normalize("NFKC").match(/\d+(?:\.\d+)?/g) ?? [];
   const sourceNumbers = new Set(numbers(quote));
   if (numbers(content).some((number) => !sourceNumbers.has(number))) return false;
+  const configIdentifier = /(?<![A-Za-z0-9_])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![A-Za-z0-9_])/g;
+  const sourceIdentifiers = new Set(quote.match(configIdentifier) ?? []);
+  if ((content.match(configIdentifier) ?? []).some((identifier) => !sourceIdentifiers.has(identifier))) return false;
   const prohibited = /(?:不得|不能|不允许|禁止|不可|严禁)([^，。；;,\n]{2,20})/g;
   const negationRe = /(?:不得|不能|不允许|禁止|不可|严禁|不|非|免|无)/;
   for (const match of quote.matchAll(prohibited)) {

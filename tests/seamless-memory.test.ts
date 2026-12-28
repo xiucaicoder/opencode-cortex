@@ -62,6 +62,15 @@ describe("relaxed evidence matching and polarity guard", () => {
     expect(compatibleEvidence("客服可直接通过退款", src)).toBe(false);
     expect(compatibleEvidence("退款超过 500 元客服不可直接通过，需财务审核", src)).toBe(true);
   });
+
+  it("requires uppercase snake config identifiers to appear verbatim as complete identifiers", () => {
+    expect(compatibleEvidence("将 PAY_FLOW 对应字段设为启用", "用户只给了 PAY_FLOW")).toBe(true);
+    expect(compatibleEvidence("将 PA_FLOW 对应字段 PILOT_FLOW 设为启用", "用户只给了 PAY_FLOW")).toBe(false);
+    expect(compatibleEvidence("PAY_FLOW 必须启用", "pay_flow 必须启用")).toBe(false);
+    expect(compatibleEvidence("PAY_FLOW 必须启用", "PAY_FLOW_EXTRA 必须启用")).toBe(false);
+    expect(compatibleEvidence("PAY_FLOW_EXTRA 必须启用", "PAY_FLOW 必须启用")).toBe(false);
+    expect(compatibleEvidence("PAY_FLOW 超过 500 元必须审核", "PAY_FLOW 超过 500 元必须审核")).toBe(true);
+  });
 });
 
 describe("single-pass extraction, tentative lifecycle, and stepped backoff", () => {

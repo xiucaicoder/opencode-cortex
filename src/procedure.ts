@@ -2,6 +2,7 @@ import type { RawSessionMessage } from "./extraction.js";
 import { sessionSourceRef } from "./evidence.js";
 import { MAX_CONTENT_CHARS, type AutoMutation, type MemoryHit } from "./memory-service.js";
 import { redactSecrets } from "./secrets.js";
+import { traceProcedure } from "./trace.js";
 
 export interface SessionPart {
   type?: string;
@@ -9,9 +10,17 @@ export interface SessionPart {
   name?: string;
   state?: {
     status?: string;
+    metadata?: Record<string, unknown>;
     input?: unknown;
     content?: Array<{ type?: string; text?: string }>;
   };
+}
+
+// OpenCode marks the tool invocation completed even for a non-zero shell exit.
+export function incompleteResult(metadata?: Record<string, unknown>) {
+  return metadata?.truncated === true ||
+    (metadata?.exit != null && metadata.exit !== 0) ||
+    ["killed", "timeout"].includes(String(metadata?.status));
 }
 
 type Fields = Record<string, unknown>;
@@ -211,7 +220,7 @@ function observedCommand(turn: RawSessionMessage[], patterns: string[]): ProofRe
 
       const output = result(part);
       const failed =
-        part.state?.status === "error" ||
+        part.state?.status === "error" || incompleteResult(part.state?.metadata) ||
         CMD_FAILURE_RE.test(output) ||
         CMD_FAILURE_CI_RE.test(output);
       if (failed) {
@@ -224,7 +233,7 @@ function observedCommand(turn: RawSessionMessage[], patterns: string[]): ProofRe
       }
 
       const succeeded =
-        part.state?.status === "completed" &&
+        part.state?.status === "completed" && !incompleteResult(part.state.metadata) &&
         output.trim().length > 0 &&
         !CMD_ZERO_OR_USAGE_RE.test(output) &&
         CMD_SUCCESS_RE.test(output);
@@ -290,7 +299,7 @@ function observed(turn: RawSessionMessage[], patterns: string[]): ProofResult | 
       }
       const output = result(part);
       const ok =
-        part.state?.status === "completed" &&
+        part.state?.status === "completed" && !incompleteResult(part.state.metadata) &&
         !/### Error|^Error:|执行失败|操作失败|发布失败|保存失败|未生效|"success"\s*:\s*false|"isError"\s*:\s*true/im.test(
           output,
         );
@@ -448,9 +457,11 @@ export function procedures(
 ) {
   const found: AutoMutation[] = [];
   let turn: RawSessionMessage[] | undefined;
+  let goal = "";
   function finish() {
     if (!turn?.length) return;
-    const proof = observed(turn, patterns) ?? observedCommand(turn, patterns);
+    const verified = observed(turn, patterns) ?? observedCommand(turn, patterns);
+    const proof = verified ?? traceProcedure(turn, goal, patterns);
     if (
       !proof ||
       [...proof.content].length > MAX_CONTENT_CHARS ||
@@ -466,15 +477,19 @@ export function procedures(
       related_files: proof.related_files ?? [],
       source_ref: sessionSourceRef(sessionID, proof.message.id),
       evidence_at: proof.message.time?.created,
-      tentative: false,
+      tentative: !verified,
     });
   }
   for (const m of messages) {
+    // OpenCode can nudge an assistant mid-turn after a tool-only response.
+    // Other synthetic messages still end the proof chain.
+    if (m.type === "synthetic" && m.text === "Your previous response had no visible output. Continue and produce a visible response.") continue;
     if (m.type === "user" || m.type === "compaction" || m.type === "synthetic") {
       if (m.type === "user" && /未生效|没生效|没成功|操作失败|还是不行|配置错了/.test(m.text ?? ""))
         turn = undefined;
       finish();
       turn = m.type === "user" && userIds.has(m.id) ? [] : undefined;
+      goal = turn ? (m.text ?? "") : "";
     } else if (turn && m.type === "assistant") turn.push(m);
   }
   finish();
@@ -602,7 +617,7 @@ export function readbackEvidence(messages: RawSessionMessage[], patterns: string
         !redactSecrets(part.name, patterns).hits ? part.name : "tool";
       if (actions.length === 4) actions.shift();
       actions.push(name + (part.state?.status === "completed" ? ":完成" : ":未完成"));
-      if (part.state?.status !== "completed") { recent.length = 0; continue; }
+      if (part.state?.status !== "completed" || incompleteResult(part.state.metadata)) { recent.length = 0; continue; }
       const input = object(part.state.input);
       if (!Array.isArray(part.state.content)) { recent.length = 0; continue; }
       const output = result(part);

@@ -726,6 +726,14 @@ export class MemoryStore {
     return this.getMetaWith(db, this.metaKey(key));
   }
 
+  async hasScriptSnapshot(snapshot: string): Promise<boolean> {
+    const db = await this.query();
+    return !!await db.get(
+      "SELECT 1 FROM project_meta AS p JOIN memories AS m ON p.key = 'script.' || m.id " +
+      "WHERE m.status = 'active' AND m.kind = 'script' AND p.value = ? LIMIT 1", snapshot
+    );
+  }
+
   async setMeta(key: string, value: string): Promise<void> {
     const db = await this.query();
     await db.run(

@@ -1,3 +1,4 @@
+import { reusableScripts, type ScriptAttachment } from "./learning.js";
 import type { Snapshot } from "./activity.js";
 import { supportsConclusion, type ToolSupport, readbackEvidence, procedures, reconcileProcedures, type SessionPart } from "./procedure.js";
 import { appendFileSync, mkdirSync } from "node:fs";
@@ -739,11 +740,15 @@ export async function runAutoExtraction(
     const userIds = new Set(increment.messages.filter(m => m.role === "user").map(m => m.id));
     if (increment.next.offset && increment.next.messageId) userIds.delete(increment.next.messageId);
     const verified = config.autoExtract.verifyEnabled ? [] :
-      procedures(rawMessages, userIds, sessionID, config.blockedPatterns);
+      procedures(rawMessages, userIds, sessionID, config.blockedPatterns)
+        .filter(item => !item.tentative || config.tentative.enabled);
+    const scripts = deps.service.learningEnabled && !increment.hasMore
+      ? reusableScripts(rawMessages, userIds, deps.service.projectRoot, sessionID, config.blockedPatterns)
+      : new Map<AutoMutation, ScriptAttachment>();
     const short = !hasProof && !increment.hasMore && !hasBacklog && increment.totalChars < config.autoExtract.minInputChars;
     if (!increment.hasMore && !hasBacklog && (
       (!hasProof && increment.userCount < config.autoExtract.minNewMessages) ||
-      (!verified.length && short)
+      (!verified.length && !scripts.size && short)
     )) {
       return { status: "skipped", reason: "too_short" };
     }
@@ -837,11 +842,12 @@ export async function runAutoExtraction(
     }
     rejected = grounded.rejected;
     if (parsed.skipped) rejected.parse = parsed.skipped;
+    candidates += scripts.size;
     const recipes = reconcileProcedures(verified, oldMemories);
-    const items = [...recipes, ...grounded.items.filter(item =>
+    const items = [...scripts.keys(), ...recipes, ...grounded.items.filter(item =>
       !recipes.some(recipe => recipe.title === item.title || (recipe.id && recipe.id === item.id))
     )].slice(0, config.autoExtract.maxItems);
-    const skipped = parsed.skipped + parsed.items.length + verified.length - items.length;
+    const skipped = candidates - items.length;
     try {
       if (config.autoCaptureDryRun) {
         const captured = appendDryRun(config, sessionID, items, now);
@@ -853,7 +859,7 @@ export async function runAutoExtraction(
         return { status: "ok", added: 0, updated: 0, skippedItems: skipped, dryRun: true, captured, hasMore: increment.hasMore };
       }
       const applied = await timed("write", () =>
-        deps.service.applyExtractionBatch(sessionID, cursor, increment.next, completedAt, items)
+        deps.service.applyExtractionBatch(sessionID, cursor, increment.next, completedAt, items, scripts)
       );
       if (!applied) return { status: "skipped", reason: "progress_changed" };
       const { added, updated, conflicts } = applied;

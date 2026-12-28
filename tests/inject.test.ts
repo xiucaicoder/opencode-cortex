@@ -63,6 +63,40 @@ describe("memory context injection", () => {
     expect(buildAutoRecallBlock([], 1200)).toBe("");
   });
 
+  it("distinguishes historical evidence from current state and script execution", () => {
+    const block = buildAutoRecallBlock([{
+      id: "ab123456", kind: "script", title: "月度统计", content: "按月汇总",
+      category: "pitfall", related_files: [], source: "auto", tentative: true,
+      updated_at: 1, version: 1,
+    }]);
+    expect(block).toContain("[待确认]");
+    expect(block).toContain("跨项目记录可作为回答依据");
+    expect(block).toContain("不能当作现场验证");
+    expect(block).toContain('memory_search(script_id="ab123456")');
+    expect(block).toContain("原样复用 code");
+  });
+
+  it("guides first-run experience recall while keeping current authorization authoritative", () => {
+    const block = buildAutoRecallBlock([
+      {
+        id: "e5f6a7b8",
+        kind: "experience",
+        title: "开通审批先补参数",
+        category: "pitfall",
+        content: "适用：审批工具\n踩坑：先补 --tier\n步骤：\n1. enable <编号> --tier gold\n验证：执行后独立回读。",
+        related_files: [],
+        source: "auto",
+        updated_at: 1,
+        version: 1,
+      },
+    ], 1200);
+    expect(block).toContain("【经验】开通审批先补参数");
+    expect(block).toContain("首次操作前");
+    expect(block).toContain("踩坑");
+    expect(block).toContain("当前要求与授权");
+    expect(block).toContain("经验不是操作授权");
+  });
+
   it("extracts file path hints and caches recalled blocks per session turn", () => {
     expect(extractFileHint("帮我看一下 src/services/OrderService.ts 里的下单校验")).toBe("src/services/OrderService.ts");
     expect(extractFileHint("OrderService.java 退款状态机有问题")).toBe("OrderService.java");
