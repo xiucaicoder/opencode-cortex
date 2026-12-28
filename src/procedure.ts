@@ -460,8 +460,7 @@ export function procedures(
   let goal = "";
   function finish() {
     if (!turn?.length) return;
-    const verified = observed(turn, patterns) ?? observedCommand(turn, patterns);
-    const proof = verified ?? traceProcedure(turn, goal, patterns);
+    const proof = observed(turn, patterns) ?? observedCommand(turn, patterns) ?? traceProcedure(turn, goal, patterns);
     if (
       !proof ||
       [...proof.content].length > MAX_CONTENT_CHARS ||
@@ -477,7 +476,7 @@ export function procedures(
       related_files: proof.related_files ?? [],
       source_ref: sessionSourceRef(sessionID, proof.message.id),
       evidence_at: proof.message.time?.created,
-      tentative: !verified,
+      tentative: false,
     });
   }
   for (const m of messages) {
@@ -509,7 +508,10 @@ export function reconcileProcedures(items: AutoMutation[], old: MemoryHit[]): Au
       /\n验证：(?:刷新后确认「|通过 |执行)/.test(same[0]!.content) &&
       /\n验证：(?:刷新后确认「|通过 |执行)/.test(item.content)
     )
-      result.push({ ...item, action: "update", id: same[0]!.id, version: same[0]!.version });
+      // A changed set of flags may belong to a different environment.
+      // Route it through conflict review instead of replacing a confirmed recipe.
+      result.push({ ...item, action: "update", id: same[0]!.id, version: same[0]!.version,
+        tentative: item.tentative || (!same[0]!.tentative && item.content.endsWith("验证：执行后核对最终业务结果。")) });
   }
   return result;
 }

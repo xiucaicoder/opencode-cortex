@@ -128,6 +128,7 @@ export function traceProcedure(turn: RawSessionMessage[], goal: string, patterns
         continue;
       }
       if (!readonly) {
+        if (repaired && action !== repaired) return;
         verified = undefined;
         if (negative.test(output)) {
           if (repaired) contradicted = true;

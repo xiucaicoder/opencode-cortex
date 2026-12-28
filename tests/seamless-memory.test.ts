@@ -605,3 +605,24 @@ describe("single-pass extraction, tentative lifecycle, and stepped backoff", () 
     }
   });
 });
+
+it("idle extraction confirms the complete scoped user quote even when the model marks it tentative", async () => {
+  const runtime = createTestRuntime();
+  const quote = "青松商城测试环境的订单退款必须先核对支付流水，再核对账单，冻结期为 13 个自然日。";
+  try {
+    const result = await runAutoExtraction("scoped-rule", runtime.config, {
+      service: runtime.service,
+      readPrompt: () => "PROMPT",
+      getMessages: async () => [{ id: "u", type: "user", text: quote + "请复述规则。", time: { created: 1000 } }],
+      generate: async () => JSON.stringify([{
+        action: "add", category: "domain_rule", title: "青松商城退款",
+        content: quote.replace("，再核对账单", "；再核对账单"),
+        evidence_index: 1, evidence_quote: quote, confidence: "tentative",
+      }]),
+    });
+    expect(result).toMatchObject({ status: "ok", added: 1 });
+    const [saved] = await runtime.service.listActive();
+    expect(saved?.content).toBe(quote);
+    expect(saved?.tentative).toBeFalsy();
+  } finally { await runtime.cleanup(); }
+});

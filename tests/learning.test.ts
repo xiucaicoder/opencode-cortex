@@ -54,8 +54,8 @@ test("learn accepts knowledge supported by a user statement", async () => {
   const r = await fixture([user]);
   try {
     const saved = await r.call({action:"learn",kind:"knowledge",title:"日期范围",content:"导出前必须先选择日期范围", evidence_quote:"导出前必须先选择日期范围"});
-    expect(saved.success).toBe(true);
-    expect((await r.store.getById(saved.id))?.category).toBe("domain_rule");
+    expect(saved).toMatchObject({success:true,tentative:false});
+    expect(await r.store.getById(saved.id)).toMatchObject({category:"domain_rule",review_note:null});
   } finally {await r.cleanup();}
 });
 
@@ -165,4 +165,56 @@ test("wrapper code, printed text, memory tools and other messages cannot certify
     expect((await r.call(experience)).success).toBe(false);
     expect(await r.store.countActive()).toBe(0);
   } finally { await r.cleanup(); }
+});
+
+test("a paraphrase with complete evidence stores the scoped original, not model additions", async () => {
+  const quote = "青松商城测试环境结算走渠道 HX427，退款冻结 13 个自然日。";
+  const r = await fixture([{...user,text:quote+"列出验收要点。"}]);
+  try {
+    const saved = await r.call({action:"learn",kind:"knowledge",title:"青松商城退款",
+      content:"青松商城测试环境结算走渠道 HX427；退款冻结 13 个自然日，自动通知客服。", evidence_quote:quote});
+    expect(saved).toMatchObject({success:true,tentative:false});
+    expect(await r.store.getById(saved.id)).toMatchObject({content:quote,review_note:null});
+  } finally {await r.cleanup();}
+});
+
+test("a caller cannot promote a quote stripped of its environment", async () => {
+  const r = await fixture([{...user,text:"仅测试环境，导出前必须先选择日期范围。"}]);
+  try {
+    const saved = await r.call({action:"learn",kind:"knowledge",title:"日期范围",tentative:false,
+      content:"导出前必须先选择日期范围",evidence_quote:"导出前必须先选择日期范围"});
+    expect(saved).toMatchObject({success:true,tentative:true});
+    expect((await r.store.getById(saved.id))?.review_note).toBe("tentative");
+  } finally {await r.cleanup();}
+});
+
+function shell(command:string, text:string, exit=0) {
+  const part=tool("shell",{command},text);
+  return {...part,state:{...part.state,metadata:{exit}}};
+}
+
+test("active learning uses the verified operation, not the model's unrelated instructions",async () => {
+  const r=await fixture([{...user,text:"请用 ./widgetctl 为 8848 办理预留并校验配额。"},
+    assistant(shell("./widgetctl reserve 8848","缺少参数",1),
+      shell("./widgetctl reserve 8848 --tier gold","提交成功，请用 check 验证"),
+      shell("./widgetctl check 8848","内部回执 成功"))]);
+  try {
+    const saved=await r.call({...experience,content:"未经验证的其他指令",evidence_quote:"内部回执 成功"});
+    expect(saved).toMatchObject({success:true,tentative:false});
+    const record=await r.store.getById(saved.id);
+    expect(record?.content).toContain("--tier gold");
+    expect(record?.content).not.toContain("未经验证");
+    expect(record?.review_note).toBeNull();
+  } finally {await r.cleanup();}
+});
+
+test("only an independent output assertion confirms an actively learned script",async () => {
+  const r=await fixture([user,assistant(tool("write",{path:"calc.py",content:"print(91)"},"written"),
+    shell("python3 calc.py 44","91"),
+    shell(`python3 -c 'import subprocess; out = subprocess.check_output(["python3", "calc.py", "44"], text=True); assert out.strip() == "91"'`,""))]);
+  try {
+    const saved=await r.call({...script,script_path:"calc.py",evidence_quote:"91"});
+    expect(saved).toMatchObject({success:true,tentative:false});
+    expect(await r.store.getById(saved.id)).toMatchObject({kind:"script",review_note:null});
+  } finally {await r.cleanup();}
 });

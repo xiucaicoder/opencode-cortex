@@ -8,6 +8,7 @@ import { MAX_CONTENT_CHARS, type AutoMutation, type MemoryHit, type MemoryServic
 import {
   compatibleEvidence,
   contentGroundedInEvidence,
+  directUserFact,
   isUncertainEvidenceClause,
   looseEvidenceMatch,
   sessionSourceRef,
@@ -530,7 +531,11 @@ async function groundItems(
       reject("uncertain_user");
       continue;
     }
-    const isConfirmed = userQuoteMatched && userCompatible && confidence !== "tentative";
+    const original = evidence.role === "user" && userQuoteMatched && userCompatible &&
+      confidence === "tentative" && item.action === "add" && compatibleEvidence(item.title, evidence_quote) &&
+      directUserFact(evidence.text, evidence_quote, item.content);
+    const isConfirmed = userQuoteMatched && userCompatible && (confidence !== "tentative" || original);
+    if (original) item.content = evidence_quote;
     if (!isConfirmed) {
       if (!tentativeEnabled) {
         reject(evidence.role !== "user" ? "evidence_role" : !userCompatible ? "evidence_incompatible" : "evidence_quote");

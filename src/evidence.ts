@@ -157,6 +157,19 @@ export function looseEvidenceMatch(sourceText: string, quote: string): boolean {
   return hits / quoteBigrams.length >= 0.6;
 }
 
+// A short excerpt must not lose the environment, negation or conditions of
+// its source sentence. Summaries that add claims stay provisional.
+export function directUserFact(source: string, quote: string, content: string): boolean {
+  const trim = (s: string) => s.trim().replace(/[。.!！]+$/u, "").trim();
+  const fact = trim(quote);
+  if (fact.length < 4 || !source.includes(quote) || !contentGroundedInEvidence(content, quote, quote) ||
+      /^(?:请(?:你|帮|用|问|查|执行|检查)|帮我|能否|如何|好的|就这样|没问题|可以了|已经解决)|[。！？!\n]/u.test(fact) ||
+      /[?？]|可能|大概|也许|猜测|推测|假设|比如|举例|不确定|待验证|暂时|临时|仅本次|尚未确认|请问|(?:^|\s)(?:maybe|perhaps|suppose|if|example)\b/iu.test(fact)) return false;
+  const start = source.indexOf(fact);
+  return /(?:^|[。！？!?\n])\s*$/u.test(source.slice(0, start)) &&
+    /^\s*(?:$|[。！!\n]|\.(?:\s|$))/u.test(source.slice(start + fact.length));
+}
+
 const UNCERTAIN_CLAUSE_RE =
   /[?？]|(?:^|[，,：:\s])(?:猜测|可能是|是不是|要不要|先别定|待验证|不确定|尚未确认)/u;
 

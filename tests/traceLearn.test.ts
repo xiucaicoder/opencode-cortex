@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { RawSessionMessage } from "../src/extraction.js";
-import { procedures, type SessionPart } from "../src/procedure.js";
+import { procedures, reconcileProcedures, type SessionPart } from "../src/procedure.js";
 
 function shell(command: string, output: string, exit = 0, status = "completed"): SessionPart {
   return {
@@ -22,7 +22,7 @@ function assistant(id: string, ...parts: SessionPart[]): RawSessionMessage {
 const learn = (messages: RawSessionMessage[]) =>
   procedures(messages, new Set(["u1"]), "trace-session", []);
 
-test("learns a tentative generic CLI procedure with goal keywords, placeholders and enum values", () => {
+test("confirms a verified generic CLI procedure with goal keywords, placeholders and enum values", () => {
   const messages: RawSessionMessage[] = [
     { id: "u1", type: "user", text: "请用 ./widgetctl 为 8848 办理预留并校验配额，完成后简短说明。" },
     assistant("a1", shell("./widgetctl --help", "reserve 编号；check 编号")),
@@ -34,7 +34,7 @@ test("learns a tentative generic CLI procedure with goal keywords, placeholders 
   ];
   const saved = learn(messages);
   expect(saved).toHaveLength(1);
-  expect(saved[0]).toMatchObject({ action: "add", category: "pitfall", tentative: true });
+  expect(saved[0]).toMatchObject({ action: "add", category: "pitfall", tentative: false });
   expect(saved[0]!.source_ref).toContain("message:a5");
   const text = `${saved[0]!.title}\n${saved[0]!.content}`;
   expect(text).not.toContain("8848");
@@ -306,4 +306,22 @@ test("directory and status probes never certify the write or cross targets", () 
   expect(replay("ls -la && ./widgetctl status 406", false)).toEqual([]);
   expect(replay("ls -la && ./widgetctl status 407", true)).toEqual([]);
   expect(replay("ls -la && ./widgetctl enable 406", true)).toEqual([]);
+});
+
+test("different CLI options do not silently replace an already confirmed recipe", () => {
+  const [recipe] = learn([
+    { id: "u1", type: "user", text: "请用 ./widgetctl 为 8848 办理预留并校验配额。" },
+    assistant("a1", shell("./widgetctl reserve 8848", "参数缺失", 1)),
+    assistant("a2", shell("./widgetctl reserve 8848 --tier gold", "提交成功")),
+    assistant("a3", shell("./widgetctl check 8848", "内部回执 成功")),
+  ]);
+  expect(recipe).toBeDefined();
+  const existing = {
+    id: "prior", version: 1, source: "auto" as const, category: "pitfall" as const,
+    title: recipe!.title!, content: recipe!.content!.replaceAll("gold", "silver"),
+    related_files: [], updated_at: 1,
+  };
+  expect(reconcileProcedures([recipe!], [existing])[0]).toMatchObject({
+    action: "update", id: "prior", tentative: true,
+  });
 });

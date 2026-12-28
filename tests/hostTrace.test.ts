@@ -46,7 +46,7 @@ const learn = (messages: RawSessionMessage[]) => procedures(messages, new Set(["
 test("captures a reusable procedure with key parameters without extra user confirmation or verbose final text", () => {
   const saved = learn(trace());
   expect(saved.length).toBeGreaterThan(0);
-  expect(saved[0]).toMatchObject({ action: "add", category: "pitfall", tentative: true });
+  expect(saved[0]).toMatchObject({ action: "add", category: "pitfall", tentative: false });
   const text = saved.map((item) => `${item.title}\n${item.content}`).join("\n");
   expect(text).not.toContain("417");
   for (const key of ["./democli", "--mode safe", "--proof alpha-9", "--view log"]) {

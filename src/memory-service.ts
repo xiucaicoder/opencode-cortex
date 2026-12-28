@@ -457,7 +457,7 @@ export class MemoryService {
   }
 
   async learn(input: AutoMutation, script?: ScriptAttachment): Promise<MutateResult> {
-    if (!this.learningEnabled || input.action !== "add" || !input.tentative)
+    if (!this.learningEnabled || input.action !== "add" || typeof input.tentative !== "boolean")
       throw new MemoryError("learning_disabled", "当前配置不允许主动学习");
     await this.ready();
     const title = requiredString(input.title, "title");

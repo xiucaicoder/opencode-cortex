@@ -82,6 +82,7 @@ test("separate stdout check is bound to the script, output and exit", () => {
     ] },
   ], new Set(["u"]), "/project", "s", []);
   expect(capture().size).toBe(1);
+  expect([...capture().keys()][0]?.tentative).toBe(false);
   const bytes = `python3 -c "import subprocess; out = subprocess.check_output(['python3', 'elm.py', '44']); assert out.strip() == b'91'; print(out.decode().strip())"`;
   expect(capture("elm.py", "91", 0, "", bytes).size).toBe(1);
   expect(capture("elm.py", "91", 0, "", bytes.replace("b'91'", "b'92'")).size).toBe(0);
@@ -127,6 +128,7 @@ test("separate stdout check matches any direct output after the final write", ()
     ], new Set(["u"]), "/project", "s", []);
   };
   expect(capture().size).toBe(1);
+  expect([...capture().keys()][0]?.tentative).toBe(false);
   expect(capture({ expected: "45" }).size).toBe(0);
   expect(capture({ runs: [
     { text: "23\n" }, { text: "44\n", exit: 1 }, { text: "-1\n" }, { text: "0\n" },

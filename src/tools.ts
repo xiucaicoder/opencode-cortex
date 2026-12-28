@@ -170,7 +170,7 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
             if (!enabled) throw new MemoryError("learning_disabled", "主动学习已关闭");
             const { result, entry } = await learn(service, args, await deps.getMessages(context.sessionID), context, deps.blockedPatterns, receipts);
             deps.onLearn?.(context.sessionID, entry);
-            return { content: JSON.stringify({ ...result, tentative: true }) };
+            return { content: JSON.stringify(result) };
           }
           const { action, id, version, title, category, content, related_files } = args;
           if (action !== "add" && action !== "update" && action !== "delete") {
