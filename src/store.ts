@@ -229,7 +229,13 @@ function tokenize(text: string): string[] {
   const normalized = trimmed.toLowerCase();
   try {
     const segmenter = new Intl.Segmenter("zh", { granularity: "word" });
+    // Intl can split an unfamiliar name into single Han characters.
+    // Keep adjacent pairs without joining across punctuation or spaces.
+    let previous = "";
     for (const part of segmenter.segment(normalized)) {
+      const single = /^\p{Script=Han}$/u.test(part.segment);
+      if (single && previous) tokens.push(previous + part.segment);
+      previous = single ? part.segment : "";
       if (!part.isWordLike) continue;
       const word = part.segment.trim();
       if (word.length >= 2) tokens.push(word);

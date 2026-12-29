@@ -11,6 +11,32 @@ describe("Chinese keyword segmentation", () => {
     expect(tokens).not.toContain("退款需要财务审核吗");
   });
 
+  it("keeps split Han names without bridging spaces, punctuation or identifiers", () => {
+    const tokens = tokenizeQuery("给青枫商城的网关续期");
+    expect(tokens).toContain("青枫");
+    expect(tokens).toContain("网关");
+    for (const query of ["青 枫", "青、枫", "青A枫"]) {
+      expect(tokenizeQuery(query)).not.toContain("青枫");
+    }
+  });
+
+  it("uses the scoped name to break semantic ties between similar rules", async () => {
+    const r = createTestRuntime({ dedupRejectThreshold: 1 });
+    try {
+      for (const [name, angle] of [["青山", 0.6], ["青枫", -0.6]] as const) {
+        const title = name + "商城分账";
+        const content = name + "商城退款冻结 17 天";
+        r.embedder.set(title + "\n" + content, angle);
+        await r.service.mutate({ action: "add", title, content, category: "domain_rule" });
+      }
+      const query = "青枫商城退款冻结多久";
+      r.embedder.set(query, 0);
+      expect((await r.service.searchForAutoRecall(query))[0]?.title).toBe("青枫商城分账");
+    } finally {
+      await r.cleanup();
+    }
+  });
+
   it("lets keyword matches reorder hybrid results above a closer vector", async () => {
     const runtime = createTestRuntime();
     try {
