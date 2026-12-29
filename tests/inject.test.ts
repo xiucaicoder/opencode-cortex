@@ -71,6 +71,8 @@ describe("memory context injection", () => {
     }]);
     expect(block).toContain("[待确认]");
     expect(block).toContain("跨项目记录可作为回答依据");
+    expect(block).toContain("多条合并");
+    expect(block).toContain("未采用不提");
     expect(block).toContain("不能当作现场验证");
     expect(block).toContain('memory_search(script_id="ab123456")');
     expect(block).toContain("原样复用 code");

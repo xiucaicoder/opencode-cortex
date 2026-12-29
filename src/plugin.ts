@@ -125,7 +125,11 @@ const OpenCodeCortexPlugin: Plugin = {
         });
       }
       try {
-        if (service.learningEnabled) event.system.push({ type: "text", text: LEARN_PROMPT });
+        event.system.push({
+          type: "text",
+          text: "仅在实际采用历史记忆时，用一句话说明沿用了什么，每个任务最多一次。只依据当前对话时不提记忆，遵守用户指定的输出格式。" +
+            (service.learningEnabled ? "\n" + LEARN_PROMPT : ""),
+        });
         const text = await injectionCache.get(event.sessionID);
         if (text) event.system.push({ type: "text", text });
         if (pendingReinject.delete(event.sessionID)) {

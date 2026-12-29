@@ -115,7 +115,7 @@ const plugin: Plugin.Definition = {
       info(() => state()?.total === undefined ? "—" : state().total + " 条");
       for (const kind of ["recalled", "added"] as const) {
         const item = row(kind);
-        item(kind === "recalled" ? "  本次会话召回" : "  本次会话新增", true);
+        item(kind === "recalled" ? "  召回" : "  新增", true);
         item(() => state() ? state()[kind] + " 条" : "—");
       }
       createEffect(() => {
