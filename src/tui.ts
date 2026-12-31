@@ -1,4 +1,5 @@
 import { memoryPage } from "./memory-page.js";
+import { inspectHistoryItem } from "./management-ui.js";
 import type { Plugin } from "@opencode/plugin/tui";
 // These modules are supplied by OpenCode's TUI runtime, never by the server.
 // @ts-ignore optional host peer
@@ -16,14 +17,15 @@ const plugin: Plugin.Definition = {
       const raw = await client.read(id, { location: ctx.location, signal: AbortSignal.timeout(2500) });
       return JSON.parse(String(raw));
     }
+    async function manage<T>(action: string, args?: object): Promise<T> {
+      const raw = await client.manage(JSON.stringify({ action, ...args }), { location: ctx.location });
+      const response = JSON.parse(String(raw));
+      if (response.error) throw new Error(response.error);
+      return response.value;
+    }
     const unregister = ctx.ui.router.register({ name: "memory", render: ({ data }) => {
       const id = data?.sessionID;
-      return memoryPage(ctx, async (action, args) => {
-        const raw = await client.manage(JSON.stringify({ action, ...args }), { location: ctx.location });
-        const response = JSON.parse(String(raw));
-        if (response.error) throw new Error(response.error);
-        return response.value;
-      }, async () => id ? read(id) : undefined, () => ctx.ui.router.navigate(id ? { type: "session", sessionID: id } : { type: "home" }));
+      return memoryPage(ctx, manage, async () => id ? read(id) : undefined, () => ctx.ui.router.navigate(id ? { type: "session", sessionID: id } : { type: "home" }));
     } });
     let opened = false;
     async function open(id?: string, kind?: keyof SessionHistory) {
@@ -54,8 +56,7 @@ const plugin: Plugin.Definition = {
             });
             if (selected === undefined) return;
             const entry = items[selected]!;
-            await dialog.alert({ title: entry.title, message: entry.trigger + " · " +
-              new Date(entry.at).toLocaleString("zh-CN") + "\n\n" + entry.content });
+            await inspectHistoryItem(dialog, manage, entry);
           }
         }
       } catch {

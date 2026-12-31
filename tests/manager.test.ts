@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { createTestRuntime } from "./helpers.js";
 import { managerRequest, trackExtraction } from "../src/manager.js";
 import { dream } from "../src/dream.js";
-import { reportText, filterEntries, listOffset, sourceSession, experienceText, type Filter } from "../src/management-ui.js";
+import { reportText, filterEntries, listOffset, sourceSession, experienceText, inspectHistoryItem, type Filter } from "../src/management-ui.js";
 
 test("native management uses the existing connection, protects versions and retains multiline data", async () => {
   const r = createTestRuntime();
@@ -140,4 +140,69 @@ test("idle extraction distinguishes facts from experience and cannot invent scri
   const draft = { action: "add", title: "限制", category: "pitfall", content: "只支持文本" };
   const { items } = parseExtractionItems(JSON.stringify(["knowledge", "experience", "script"].map(kind => ({ ...draft, kind }))), 3);
   expect(items.map(m => m.kind)).toEqual(["knowledge", "experience", undefined]);
+});
+
+test("sidebar history item inspection supports direct archive and unarchive via manage get", async () => {
+  const r = createTestRuntime();
+  const call = async <T>(action: string, args?: object): Promise<T> => {
+    const res = JSON.parse(await managerRequest(r, JSON.stringify({ action, ...args })));
+    if (res.error) throw new Error(res.error);
+    return res.value as T;
+  };
+  try {
+    const created = await call<{ id: string }>("add", {
+      title: "过时 CF 规则", content: "旧版优惠券口径", related_files: [], category: "domain_rule",
+    });
+    expect(await call("get", { id: created.id })).toMatchObject({ id: created.id, status: "active", version: 1 });
+    expect(await call("get", { id: "nonexistent" })).toBeNull();
+
+    const item = { id: created.id, title: "过时 CF 规则", content: "旧版优惠券口径", trigger: "用户提问", at: Date.now() };
+    const alerts: string[] = [];
+    const confirms: Array<{ title: string; message: string; label?: { confirm?: string; cancel?: string } }> = [];
+
+    // 1. User just reads and closes
+    const closeOnly = {
+      alert: async (o: { message: string }) => { alerts.push(o.message); },
+      confirm: async (o: { title: string; message: string; label?: { confirm?: string; cancel?: string } }) => {
+        confirms.push(o);
+        return false;
+      },
+      select: async () => undefined,
+      prompt: async () => undefined,
+    };
+    expect(await inspectHistoryItem(closeOnly as never, call, item)).toBe(false);
+    expect(confirms[0]?.label?.confirm).toBe("管理 / 归档");
+    expect((await r.store.getById(created.id))?.status).toBe("active");
+
+    // 2. User opens management and archives the recalled memory
+    const archiveDialog = {
+      alert: async () => {},
+      confirm: async () => true,
+      select: async () => "delete",
+      prompt: async () => undefined,
+    };
+    expect(await inspectHistoryItem(archiveDialog as never, call, item)).toBe(true);
+    expect((await r.store.getById(created.id))?.status).toBe("archived");
+
+    // 3. Reopening the archived item allows unarchive
+    let archivedLabel = "";
+    const restoreDialog = {
+      alert: async () => {},
+      confirm: async (o: { label?: { confirm?: string } }) => {
+        if (o.label?.confirm) archivedLabel = o.label.confirm;
+        return true;
+      },
+      select: async () => "unarchive",
+      prompt: async () => undefined,
+    };
+    expect(await inspectHistoryItem(restoreDialog as never, call, item)).toBe(true);
+    expect(archivedLabel).toBe("管理（已归档）");
+    expect((await r.store.getById(created.id))?.status).toBe("active");
+
+    // 4. Missing record falls back to read-only alert
+    expect(await inspectHistoryItem(closeOnly as never, call, { ...item, id: "missing-id" })).toBe(false);
+    expect(alerts).toHaveLength(1);
+  } finally {
+    await r.cleanup();
+  }
 });

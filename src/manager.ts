@@ -58,6 +58,13 @@ export async function manage(runtime: Host, data: Record<string, unknown>) {
     const recalls = await store.getRecallStats();
     return (await store.listAll()).map(m => ({ ...m, ...recalls.get(m.id), conflict: conflicts.has(m.id) }));
   }
+  if (action === "get" && typeof id === "string") {
+    const record = await store.getById(id);
+    if (!record) return null;
+    const conflicts = new Set((await store.listConflictSummaries()).map(c => c.id));
+    const recalls = await store.getRecallStats();
+    return { ...record, ...recalls.get(record.id), conflict: conflicts.has(record.id) };
+  }
   if (action === "script" && typeof id === "string") return service.script(id);
   if (action === "history" && typeof id === "string") return store.listHistory(id);
   if (action === "add" || action === "update") {

@@ -73,6 +73,29 @@ export async function edit(dialog: Dialog, call: Call, m?: Entry) {
       related_files: files.split(/\r?\n/).map(s => s.trim()).filter(Boolean) });
 }
 
+export async function inspectHistoryItem(
+  dialog: Dialog,
+  call: Call,
+  entry: { id: string; title: string; content: string; trigger: string; at: number }
+) {
+  const live = await call<Entry | null>("get", { id: entry.id }).catch(() => null);
+  const header = entry.trigger + " · " + stamp(entry.at) +
+    (live?.status === "archived" ? " · 已归档" : live?.review_note === "tentative" ? " · 待确认" : "");
+  const body = header + "\n\n" + (live?.content ?? entry.content);
+  if (!live) {
+    await dialog.alert({ title: entry.title, message: body });
+    return false;
+  }
+  const manage = await dialog.confirm({
+    title: displayTitle(live),
+    message: body,
+    label: { confirm: live.status === "archived" ? "管理（已归档）" : "管理 / 归档", cancel: "关闭" },
+  });
+  if (!manage) return false;
+  await inspect(dialog, call, live);
+  return true;
+}
+
 export async function inspect(dialog: Dialog, call: Call, m: Entry, action?: string) {
   const key = { id: m.id, version: m.version };
   const active = m.status === "active";
