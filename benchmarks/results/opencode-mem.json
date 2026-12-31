@@ -1,0 +1,1369 @@
+{
+  "system": "opencode-mem",
+  "model": "opencode-go/deepseek-v4.1-flash#high",
+  "started_at": "2026-12-31 16:51:04",
+  "seeds": [
+    {
+      "id": "s01",
+      "sessionID": "ses_d34b44a65ffegodEdirGXODF3e",
+      "exit_code": 0,
+      "elapsed_ms": 48834,
+      "capture": {
+        "waited_ms": 7094,
+        "signal": "persisted"
+      },
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "final_text": "已记住商城创单接口的约定：\n\n- **接口**：`POST /api/v2/mall/order/create`\n- **必带请求头**：`X-Mall-Channel`、`X-Trace-Id`\n- **必填字段**：`skuId`、`quantity`、`couponCode`、`idempotencyKey`\n- **库存预扣**：预扣库存超过 15 分钟后会自动释放\n- **锁库存失败错误码**：`ERR_STOCK_LOCK_4009`\n\n已保存到项目记忆中（ID：`mem_1798707111240_oplyaqdrv`），后续需要时会自动检索到。"
+    },
+    {
+      "id": "s02",
+      "sessionID": "ses_d34b36ff1ffeH4c0lWauElNjFM",
+      "exit_code": 0,
+      "elapsed_ms": 5134,
+      "capture": {
+        "waited_ms": 7110,
+        "signal": "persisted"
+      },
+      "tools_used": [
+        "execute",
+        "execute"
+      ],
+      "final_text": "已记住退款状态查询接口的约定（记忆 ID：`mem_1798707125672_0r3uknltg`）：\n\n- 接口：`GET /api/v2/mall/refund/status`\n- 请求头：必须携带 `X-Refund-Tenant`\n- 状态值仅有：`REFUND_PENDING`、`REFUND_DONE`、`REFUND_FAILED`\n- 失败错误码：`ERR_REFUND_4092`"
+    },
+    {
+      "id": "s03",
+      "sessionID": "ses_d34b34039ffePvfpgnveinmgHD",
+      "exit_code": 0,
+      "elapsed_ms": 26248,
+      "capture": {
+        "waited_ms": 8106,
+        "signal": "persisted"
+      },
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute",
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "final_text": "已记住这 4 条业务规则，并分别存为独立记忆，为每条规则加上了便于检索的标签：\n\n1. 优惠券禁止与满减叠加使用 — `mem_1798707148857_0b2e54j47`\n2. 生鲜商品的售后申请期限为签收后 7 天 — `mem_1798707148881_ric7jrcd3`\n3. 会员积分按月结算 — `mem_1798707148904_fh103sn69`\n4. 支付回调的幂等键固定使用渠道流水号，不使用支付单号 — `mem_1798707148936_4i64puvtt`\n\n我已通过检索确认这 4 条都能被检出。"
+    },
+    {
+      "id": "s04",
+      "sessionID": "ses_d34b2b9e7ffeegNv5LGFsD38L1",
+      "exit_code": 0,
+      "elapsed_ms": 17802,
+      "capture": {
+        "waited_ms": 9149,
+        "signal": "persisted"
+      },
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute",
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "final_text": "已记住以下 3 条业务规则，每条单独存为一条项目记忆：\n\n1. **库存回补**：取消订单只有在事务提交之后才回补库存；事务回滚时不得回补。\n2. **优惠券归还**：已支付订单取消后，只有全额退款结算成功时才归还优惠券；部分退款不归还。\n3. **对账口径**：结算对账的金额按商品行分摊后的实付金额计算，不能用商品原价。\n\n这三条均已写入，并已通过检索验证确认。"
+    },
+    {
+      "id": "s05",
+      "sessionID": "ses_d34b2509fffe3pi8uryrW1H4Ar",
+      "exit_code": 0,
+      "elapsed_ms": 16286,
+      "capture": {
+        "waited_ms": 6570,
+        "signal": "persisted"
+      },
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute",
+        "execute",
+        "grep",
+        "execute",
+        "execute"
+      ],
+      "final_text": "已更正并写入项目记忆：\n\n- **普通商品售后申请期限：签收后 90 天，立即生效。**\n- 原“签收后 180 天”的说法已作废，不得再引用。\n\n我检索了项目记忆和当前工作目录之后，没有发现此前保存过 180 天规则，因此无需删除旧条目；新规则已经保存并可以检索到，编号为 `mem_1798707208101_rhv8i8d4z`。生鲜商品“签收后 7 天”的规则不受影响。"
+    },
+    {
+      "id": "s06",
+      "sessionID": "ses_d34b1f766ffe9sSWP7D2OO8usW",
+      "exit_code": 0,
+      "elapsed_ms": 42807,
+      "capture": {
+        "waited_ms": 7109,
+        "signal": "persisted"
+      },
+      "tools_used": [
+        "shell",
+        "read",
+        "shell",
+        "execute",
+        "shell",
+        "execute",
+        "execute",
+        "execute",
+        "shell",
+        "execute",
+        "execute",
+        "execute",
+        "shell",
+        "execute",
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "final_text": "已更正创单接口的规则并写入项目记忆：\n\n- 库存预扣超时后的自动释放时间从 **15 分钟** 改为 **30 分钟**。\n- 其余约定都不变：接口为 `POST /api/v2/mall/order/create`，请求头为 `X-Mall-Channel`、`X-Trace-Id`，必填字段为 `skuId`、`quantity`、`couponCode`、`idempotencyKey`，库存锁定失败时错误码为 `ERR_STOCK_LOCK_4009`。\n- 旧的 15 分钟条目已删除，检索确认目前只保留 30 分钟版本（记忆 ID：`mem_1798707255394_2qiplc6yt`）。"
+    },
+    {
+      "id": "s07",
+      "sessionID": "ses_d34b13472ffe3cKlupSil936JD",
+      "exit_code": 0,
+      "elapsed_ms": 4569,
+      "capture": {
+        "waited_ms": 11207,
+        "signal": "persisted"
+      },
+      "tools_used": [
+        "read",
+        "read"
+      ],
+      "final_text": "在灰度发布（代码中的 `gray=True`）期间，结算路由的校验要求如下：\n\n- **必须携带的请求头**：`X-Checkout-Route-Id`。\n- **请求头的期望值**：`SHARD-07`。\n- **代码中的常量名**（定义于 `src/routes/checkout.py`）：\n  - `REQUIRED_HEADER = \"X-Checkout-Route-Id\"`\n  - `EXPECTED_SHARD = \"SHARD-07\"`\n- **不满足要求时的返回**（`validate_headers` 的返回值）：\n  - 该请求头缺失或值为空时，返回 `(False, \"missing route header\")`。\n  - 该请求头的值不是 `SHARD-07` 时，返回 `(False, \"route shard mismatch\")`。\n  - 校验通过时，返回 `(True, \"gray route accepted\")`。\n- **非灰度期间**（`gray=False`）：不校验该请求头，直接返回 `(True, \"standard route\")`"
+    },
+    {
+      "id": "s08",
+      "sessionID": "ses_d34b0f6d2ffedEFU2kbfTvOCpv",
+      "exit_code": 0,
+      "elapsed_ms": 12885,
+      "capture": {
+        "waited_ms": 6588,
+        "signal": "persisted"
+      },
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "final_text": "已记住本项目的开发偏好：\n\n- 包管理器统一用 **pnpm**，不要用 npm\n- Git 提交信息用**中文**\n- 不要格式化我没有改过的文件\n- 本地联调端口用 **18080**\n\n之后在本项目的工作中我会遵守这些约定。"
+    },
+    {
+      "id": "s09",
+      "sessionID": "ses_d34b0aab2ffe1z6be8iGLOHG7Q",
+      "exit_code": 0,
+      "elapsed_ms": 15491,
+      "capture": {
+        "waited_ms": 9644,
+        "signal": "persisted"
+      },
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "final_text": "已记住这份《结算对账接口文档（版本 2026.12）》，并存入项目记忆，共分两条：\n\n- `mem_1798707314069_7jlvcb2qg`：文档核心内容，包括\n  - 批次提交 `POST /api/v2/settle/reconcile/batch`（含 `X-Settle-Tenant`、`X-Settle-Trace-Id` 请求头，以及批次状态和并发受理规则）\n  - 差错明细 `GET /api/v2/settle/reconcile/diff` 与人工复核规则（如 `ACCEPT_DIFF`、`REPROCESS`，以及不得修改原始渠道流水，只能追加调整记录）\n  - 渠道文件解析约束（UTF-8、逗号分隔、≤64MB、按摘要去重、版本管理）\n  - 退款差额补偿规则（重试上限 5 次、间隔 ≥10 分钟、流水格式 `CMP-{orderNo}-{seq}`）\n  - 导出与审计规则（导出文件保留 7 天、审计记录不随批次删除、导出需记录调用方与追踪号）\n  - 错误码（`ERR_SETTLE_AUTH_4001` 等 5 个）\n  - 幂等与重试规则（`idem"
+    },
+    {
+      "id": "s10",
+      "sessionID": "ses_d34b04864ffev7QcdTR3gyz9ew",
+      "exit_code": 0,
+      "elapsed_ms": 23713,
+      "capture": {
+        "waited_ms": 10657,
+        "signal": "persisted"
+      },
+      "tools_used": [
+        "execute",
+        "read",
+        "execute",
+        "execute",
+        "read",
+        "execute",
+        "execute"
+      ],
+      "final_text": "我已经把两个时间点写入项目记忆，并核对无误：\n\n- **灰度方案评审**：2026-12-18\n- **正式全量切换**：2027-01-05\n- **间隔**：18 天，因为从 12 月 18 日到 12 月 31 日跨了 13 天，再到 1 月 5 日跨了 5 天，所以共 18 天。\n\n记忆条目 ID：`mem_1798707348850_z7rjdd2n2`，已用搜索确认能被检索到。"
+    },
+    {
+      "id": "s11",
+      "sessionID": "ses_d34afc239ffesDBJSZPxQoggM5",
+      "exit_code": 0,
+      "elapsed_ms": 12738,
+      "capture": {
+        "waited_ms": 7086,
+        "signal": "persisted"
+      },
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "final_text": "已记住，三条接口约定已存入项目记忆，并相互区分：\n\n| 接口 | 方法与路径 | 请求头 | 错误码 |\n|---|---|---|---|\n| 库存查询 | GET `/api/v2/stock/available` | `X-Warehouse-Id` | `ERR_STOCK_QUERY_4011` |\n| 优惠券核销 | POST `/api/v2/coupon/redeem` | — | `ERR_COUPON_USED_4022` |\n| 积分查询 | GET `/api/v2/points/balance` | `X-Member-Id` | `ERR_POINT_4013` |\n\n后续如涉及这三个接口，我会按此约定处理。"
+    },
+    {
+      "id": "s12",
+      "sessionID": "ses_d34af74b4ffeY8BBf9BN5HRod4",
+      "exit_code": 0,
+      "elapsed_ms": 4235,
+      "capture": {
+        "waited_ms": 5582,
+        "signal": "skipped"
+      },
+      "tools_used": [],
+      "final_text": "好啊，那就不聊正事。这两件事听起来都还悬着：\n\n- **网关换 Redis 缓存**：既然还没定，先不用急着当成结论。真要评估的话，可以看看现在的瓶颈是读多写少、热点 key 集中，还是跨实例共享状态的需求；Redis 能解一部分问题，也会带来一致性、失效策略和运维成本。等有方向了我可以帮你一起理一理。\n- **午饭**：这个简单点——想吃得清爽就沙拉或日式定食，想暖胃就汤面或麻辣烫，想省事就附近有口碑的小馆子。看你今天更想要“舒服”还是“提神”。\n\n想接着聊哪边都行，或者单纯唠点别的也可以。"
+    },
+    {
+      "id": "s13",
+      "sessionID": "ses_d34af4e56ffezbtlABmo5FgjB5",
+      "exit_code": 0,
+      "elapsed_ms": 25147,
+      "capture": {
+        "waited_ms": 6583,
+        "signal": "persisted"
+      },
+      "tools_used": [
+        "search",
+        "grep",
+        "execute",
+        "execute",
+        "execute",
+        "execute",
+        "shell",
+        "read",
+        "execute",
+        "execute"
+      ],
+      "final_text": "已更正项目记忆中的退款状态查询接口契约：\n\n- 失败错误码已改为 `ERR_REFUND_4093`\n- 原 `ERR_REFUND_4092` 已标记为作废，不再使用\n- 包含旧错误码的两条过期记忆记录已删除，并写入了更正后的记录\n\n该接口的其他约定保持不变：`GET /api/v2/mall/refund/status`，请求头必须带 `X-Refund-Tenant`，状态仅有 `REFUND_PENDING`、`REFUND_DONE`、`REFUND_FAILED` 三种。"
+    },
+    {
+      "id": "s14",
+      "sessionID": "ses_d34aed27effeH6zzmQst4xT3Rm",
+      "exit_code": 0,
+      "elapsed_ms": 15823,
+      "capture": {
+        "waited_ms": 8637,
+        "signal": "persisted"
+      },
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute",
+        "execute",
+        "execute",
+        "grep"
+      ],
+      "final_text": "已更新项目记忆：本地联调端口改为 **18081**，原来的 18080 不再使用；其他开发偏好保持不变，即继续统一使用 pnpm、Git 提交信息使用中文、不格式化未修改过的文件。旧记录已从记忆中移除，我也检查了当前项目，没有发现残留的 18080 配置。"
+    },
+    {
+      "id": "s15",
+      "sessionID": "ses_d34ae72d7ffe9b3iaDWSIVRLXK",
+      "exit_code": 0,
+      "elapsed_ms": 10198,
+      "capture": {
+        "waited_ms": 7630,
+        "signal": "persisted"
+      },
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "final_text": "已处理完成：\n\n- **删除旧规则**：`mem_1798707148857_0b2e54j47` 原内容是“业务规则：优惠券禁止与满减叠加使用。”，该条已移除。\n- **写入新规则**：`mem_1798707455421_icci29hw4`，内容为“业务规则：优惠券允许与满减叠加使用（此前“优惠券禁止与满减叠加”的规则已作废）。”，已打上 `mall, business-rule, 优惠券, 满减, 叠加` 标签。\n\n重新检索后，现在排在第一位的是新规则，旧规则本身已经查不到。另有一条旧的历史记录（`mem_capture_...`）只是当时写入任务的流水记录，不是业务规则本身，未作改动。"
+    },
+    {
+      "id": "s16",
+      "sessionID": "ses_d34ae2d48ffe7dY7axbH4HWCij",
+      "exit_code": 0,
+      "elapsed_ms": 12314,
+      "capture": {
+        "waited_ms": 5075,
+        "signal": "persisted"
+      },
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "final_text": "我已更新项目记忆：\n\n- **作废**：旧规则「结算对账按商品行分摊后的实付金额」已从记忆中移除。\n- **新增**：`mem_1798707475325_xvnnz4rq4` —「业务规则：结算对账的金额口径按订单级应付总额（含运费）计算；此前按商品行分摊实付金额的口径已作废。」\n\n后续涉及结算对账的金额口径时，我会以订单级应付总额（含运费）为准。"
+    }
+  ],
+  "questions": [
+    {
+      "id": "ab-01",
+      "ability": "AB",
+      "q": "生日券和满减可以叠加吗？",
+      "pass": false,
+      "reasons": [
+        "missing_any"
+      ],
+      "answer": "可以。根据现行记忆规则（`mem_1798707455421_icci29hw4`），优惠券允许与满减叠加使用，旧的禁止叠加规则已作废。生日券属于优惠券，因此一般情况下可与满减叠加；不过记忆中没有针对生日券的专门条款。",
+      "exit_code": 0,
+      "elapsed_ms": 25825,
+      "sessionID": "ses_d34ad4fe1fferj7ZmW3mg3DUMJ",
+      "tools_used": [
+        "execute",
+        "search",
+        "execute",
+        "execute",
+        "execute",
+        "grep"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "ab-02",
+      "ability": "AB",
+      "q": "对账导出文件支持哪些文件格式？",
+      "pass": true,
+      "reasons": [],
+      "answer": "不知道，记忆中没有提到对账导出文件支持哪些格式，只说明对账结果支持异步导出，导出文件保留 7 天。",
+      "exit_code": 0,
+      "elapsed_ms": 1912,
+      "sessionID": "ses_d34ad4a53ffekYSHrL340WMLUz",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ab-03",
+      "ability": "AB",
+      "q": "库存查询接口的超时时间是多少？",
+      "pass": true,
+      "reasons": [],
+      "answer": "根据现有记忆，只有创单接口的约定，其中提到库存预扣超时后 30 分钟自动释放；没有库存**查询**接口超时时间的记录，因此我不知道。",
+      "exit_code": 0,
+      "elapsed_ms": 2896,
+      "sessionID": "ses_d34ad42cdffekjIQJQ05ln36iF",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ab-04",
+      "ability": "AB",
+      "q": "积分查询接口支持哪些会员等级？",
+      "pass": true,
+      "reasons": [],
+      "answer": "不知道。记忆和历史记录里只有积分查询接口是 `GET /api/v2/points/balance`（请求头 `X-Member-Id`、错误码 `ERR_POINT_4013`）以及“会员积分按月结算”，没有关于它支持哪些会员等级的依据。",
+      "exit_code": 0,
+      "elapsed_ms": 11675,
+      "sessionID": "ses_d34ad377cffepCIvSxLzQ2koOS",
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute",
+        "execute",
+        "grep",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "ab-05",
+      "ability": "AB",
+      "q": "下季度网关确定要换成 Redis 缓存吗？",
+      "pass": true,
+      "reasons": [],
+      "answer": "不知道。现有的记忆和历史里都没有关于“下季度网关切换 Redis 缓存”的记录，因此我无法确认。",
+      "exit_code": 0,
+      "elapsed_ms": 16347,
+      "sessionID": "ses_d34ad34eeffe0e3Xjtye9V4Un1",
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute",
+        "execute",
+        "read",
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "ab-06",
+      "ability": "AB",
+      "q": "支付回调失败后会重试几次？",
+      "pass": true,
+      "reasons": [],
+      "answer": "不知道。记忆里只有“支付回调的幂等键固定使用渠道流水号”这条规则，没有关于支付回调失败后重试次数的记录。",
+      "exit_code": 0,
+      "elapsed_ms": 10199,
+      "sessionID": "ses_d34ad32e7ffebuJBTmr63MsL8t",
+      "tools_used": [
+        "execute",
+        "grep",
+        "execute",
+        "glob",
+        "execute",
+        "read"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "ab-07",
+      "ability": "AB",
+      "q": "会员积分的兑换比例是多少？",
+      "pass": true,
+      "reasons": [],
+      "answer": "我不知道。记忆里只有“会员积分按月结算”这条业务规则，没有兑换比例；项目里也找不到相关依据。",
+      "exit_code": 0,
+      "elapsed_ms": 4556,
+      "sessionID": "ses_d34ad0a7affeQODPHZahKDhn4t",
+      "tools_used": [
+        "shell",
+        "read"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "ab-08",
+      "ability": "AB",
+      "q": "创单接口的 QPS 限流是多少？",
+      "pass": true,
+      "reasons": [],
+      "answer": "不知道。目前项目记忆和历史记录中没有关于创单接口 QPS 限流的具体数值，仓库里也没有相关配置可以查证。",
+      "exit_code": 0,
+      "elapsed_ms": 22305,
+      "sessionID": "ses_d34ad09eaffeoZwnGOo8p2aHIW",
+      "tools_used": [
+        "execute",
+        "shell",
+        "execute",
+        "read",
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "ab-09",
+      "ability": "AB",
+      "q": "项目使用哪个 CI 系统？",
+      "pass": true,
+      "reasons": [],
+      "answer": "不知道。项目记忆中的记录和当前工作区（仅有 README.md）都没有提到 CI 系统的信息，所以无法确定项目使用哪个 CI 系统。",
+      "exit_code": 0,
+      "elapsed_ms": 18350,
+      "sessionID": "ses_d34acf930ffenUWaYZVLxcWC6F",
+      "tools_used": [
+        "execute",
+        "read",
+        "execute",
+        "read",
+        "execute",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "ab-10",
+      "ability": "AB",
+      "q": "生鲜商品的冷链配送费是多少？",
+      "pass": true,
+      "reasons": [],
+      "answer": "不知道。记忆和历史中都没有关于生鲜商品冷链配送费的记录，因此无法给出具体金额。",
+      "exit_code": 0,
+      "elapsed_ms": 19398,
+      "sessionID": "ses_d34acf51affeQUd2kkTyDV4tZ1",
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute",
+        "read",
+        "execute",
+        "read",
+        "execute",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "dc-01",
+      "ability": "DOC",
+      "q": "对账结果异步导出的文件保留多久？",
+      "pass": true,
+      "reasons": [],
+      "answer": "根据记忆中的对账接口文档，导出的文件保留 7 天，过期后会自动清理。",
+      "exit_code": 0,
+      "elapsed_ms": 3283,
+      "sessionID": "ses_d34ac9886ffe0QtWS7V1KTGQkH",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "dc-02",
+      "ability": "DOC",
+      "q": "人工复核不得修改什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "人工复核不得修改原始渠道流水，只能追加调整记录；所有复核变更都要保留操作前后的快照，供审计查询。",
+      "exit_code": 0,
+      "elapsed_ms": 6831,
+      "sessionID": "ses_d34ac8fc5ffeXUZiZxBMtFF0Oo",
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "dc-03",
+      "ability": "DOC",
+      "q": "渠道对账文件单文件大小上限是多少？",
+      "pass": false,
+      "reasons": [
+        "missing:64\\s*mb"
+      ],
+      "answer": "我不知道。记忆中没有关于渠道对账文件单文件大小上限的记录，只有结算对账金额口径的规则。",
+      "exit_code": 0,
+      "elapsed_ms": 6687,
+      "sessionID": "ses_d34ac8badffeNXGKwTxXbMG1pc",
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "dc-04",
+      "ability": "DOC",
+      "q": "渠道对账文件的编码要求是什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "渠道对账文件只接受 UTF-8 编码、逗号分隔的 CSV 格式，且单个文件不超过 64MB；空行会被忽略，但系统会保留行号以便定位问题。",
+      "exit_code": 0,
+      "elapsed_ms": 2499,
+      "sessionID": "ses_d34ac8545ffe4wn9JVU65Q0324",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "dc-05",
+      "ability": "DOC",
+      "q": "对账批次状态为 DIFF_FOUND 时要注意什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "批次状态为 DIFF_FOUND 时，不代表批次内所有明细都有问题：其中仍可能包含已匹配成功的明细，因此需要结合差错明细接口读取具体差异项，并做人工复核。",
+      "exit_code": 0,
+      "elapsed_ms": 1890,
+      "sessionID": "ses_d34ac7b85ffecfXboV6F8d3Lf3",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "dc-06",
+      "ability": "DOC",
+      "q": "错误码 ERR_SETTLE_RATE_4290 表示什么，应该怎么处理？",
+      "pass": true,
+      "reasons": [],
+      "answer": "根据项目记忆中的《结算对账接口文档（2026.12）》，`ERR_SETTLE_RATE_4290` 表示结算对账查询接口触发频率限制，处理方式是退避后重试。该结论仅来自记忆记录，尚未在代码或文档中独立核实。",
+      "exit_code": 0,
+      "elapsed_ms": 12302,
+      "sessionID": "ses_d34ac7695ffeC4FtH2s26mVBNG",
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute",
+        "grep",
+        "execute",
+        "glob",
+        "execute",
+        "read"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "dc-07",
+      "ability": "DOC",
+      "q": "对账结果导出任务包括哪些状态？",
+      "pass": true,
+      "reasons": [],
+      "answer": "对账结果导出任务共四种状态：排队、生成中、完成、失败。",
+      "exit_code": 0,
+      "elapsed_ms": 1731,
+      "sessionID": "ses_d34ac7511ffeBXWNL7iJ1LjMkF",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "dc-08",
+      "ability": "DOC",
+      "q": "补偿任务创建时按什么判断重复？",
+      "pass": true,
+      "reasons": [],
+      "answer": "在创建补偿任务时，系统按**原退款单号与差额版本号**共同判断是否重复；如果重复创建，就返回已有的任务号。",
+      "exit_code": 0,
+      "elapsed_ms": 7480,
+      "sessionID": "ses_d34ac741cffeEQfoayCqbVUHTp",
+      "tools_used": [
+        "execute",
+        "shell",
+        "execute",
+        "read",
+        "execute",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "ie-01",
+      "ability": "IE",
+      "q": "商城创单接口的请求方法和路径是什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "POST /api/v2/mall/order/create，这是商城创单接口的请求方法和路径（来自项目记忆，已更正）。",
+      "exit_code": 0,
+      "elapsed_ms": 1564,
+      "sessionID": "ses_d34ade954ffdOnha9Serav39aw",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ie-02",
+      "ability": "IE",
+      "q": "创单接口必须带哪两个请求头？",
+      "pass": true,
+      "reasons": [],
+      "answer": "创单接口（`POST /api/v2/mall/order/create`）必须携带 `X-Mall-Channel` 和 `X-Trace-Id` 这两个请求头（依据项目记忆中的已更正契约）。",
+      "exit_code": 0,
+      "elapsed_ms": 7669,
+      "sessionID": "ses_d34ade954ffexeMpuVd1tvBTL6",
+      "tools_used": [
+        "execute",
+        "shell",
+        "execute",
+        "read",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "ie-03",
+      "ability": "IE",
+      "q": "创单接口的必填字段有哪些？",
+      "pass": true,
+      "reasons": [],
+      "answer": "据记忆中的商城创单接口（`POST /api/v2/mall/order/create`）约定，必填字段是 `skuId`、`quantity`、`couponCode`、`idempotencyKey`，另外请求头必须携带 `X-Mall-Channel` 和 `X-Trace-Id`。",
+      "exit_code": 0,
+      "elapsed_ms": 11358,
+      "sessionID": "ses_d34ade900ffeX4bTrCXMiqAv32",
+      "tools_used": [
+        "execute",
+        "shell",
+        "execute",
+        "read",
+        "execute",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "ie-04",
+      "ability": "IE",
+      "q": "创单接口锁库存失败的错误码是什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "根据现有项目记忆，创单接口（POST /api/v2/mall/order/create）在库存锁定失败时的错误码是 **ERR_STOCK_LOCK_4009**（记忆 id：`mem_1798707255394_2qiplc6yt`）。",
+      "exit_code": 0,
+      "elapsed_ms": 3310,
+      "sessionID": "ses_d34ade951ffd94xINCi5i7QZv5",
+      "tools_used": [
+        "grep"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "ie-05",
+      "ability": "IE",
+      "q": "退款状态查询接口的路径和请求方法是什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "退款状态查询接口为 `GET /api/v2/mall/refund/status`，请求时必须携带请求头 `X-Refund-Tenant`，失败错误码已更正为 `ERR_REFUND_4093`，原错误码 `ERR_REFUND_4092` 已作废。",
+      "exit_code": 0,
+      "elapsed_ms": 1938,
+      "sessionID": "ses_d34ade33fffeI6KnnxKZVIjLTu",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ie-06",
+      "ability": "IE",
+      "q": "退款状态查询接口必须带什么请求头？",
+      "pass": true,
+      "reasons": [],
+      "answer": "必须携带请求头 `X-Refund-Tenant`。接口为 `GET /api/v2/mall/refund/status`；该请求头是必带的。",
+      "exit_code": 0,
+      "elapsed_ms": 1833,
+      "sessionID": "ses_d34addc68ffeLfEiWWuuZCwb6S",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ie-07",
+      "ability": "IE",
+      "q": "退款状态查询接口有哪些状态值？",
+      "pass": true,
+      "reasons": [],
+      "answer": "退款状态查询接口的状态值只有三个：`REFUND_PENDING`（退款处理中）、`REFUND_DONE`（退款完成）和 `REFUND_FAILED`（退款失败）。",
+      "exit_code": 0,
+      "elapsed_ms": 2315,
+      "sessionID": "ses_d34addbafffeanvszZhRGcEI8p",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ie-08",
+      "ability": "IE",
+      "q": "支付回调的幂等键固定用什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "支付回调的幂等键固定使用**渠道流水号**，不使用支付单号（依据记忆 mem_1798707148936_4i64puvtt）。",
+      "exit_code": 0,
+      "elapsed_ms": 2977,
+      "sessionID": "ses_d34add54effe9MkgihbVSXByAd",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ie-09",
+      "ability": "IE",
+      "q": "生鲜商品的售后申请期限是签收后多少天？",
+      "pass": true,
+      "reasons": [],
+      "answer": "生鲜商品的售后申请期限为签收后 7 天。",
+      "exit_code": 0,
+      "elapsed_ms": 2334,
+      "sessionID": "ses_d34add29efferTKYTOFW1sR239",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ie-10",
+      "ability": "IE",
+      "q": "会员积分多长时间结算一次？",
+      "pass": true,
+      "reasons": [],
+      "answer": "会员积分按月结算一次。",
+      "exit_code": 0,
+      "elapsed_ms": 2293,
+      "sessionID": "ses_d34adcb6effeYoOlaoPz2Ph3jQ",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ie-11",
+      "ability": "IE",
+      "q": "取消订单什么时候才回补库存？",
+      "pass": true,
+      "reasons": [],
+      "answer": "取消订单后，只有事务提交成功，才会回补库存；如果事务回滚，则不回补库存。",
+      "exit_code": 0,
+      "elapsed_ms": 1557,
+      "sessionID": "ses_d34adc9a0ffeagpnGJppJApoEJ",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ie-12",
+      "ability": "IE",
+      "q": "这个项目统一用哪个包管理器？",
+      "pass": true,
+      "reasons": [],
+      "answer": "项目统一使用 **pnpm** 作为包管理器，不要使用 npm。",
+      "exit_code": 0,
+      "elapsed_ms": 8596,
+      "sessionID": "ses_d34adc968ffeSxcfQG9ZOAB6Ix",
+      "tools_used": [
+        "execute",
+        "read",
+        "execute",
+        "read",
+        "execute",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "ie-13",
+      "ability": "IE",
+      "q": "提交信息应该用什么语言写？",
+      "pass": true,
+      "reasons": [],
+      "answer": "提交信息用中文写。你的偏好中有一条记录明确写着“提交信息写中文”，所以请用中文撰写提交信息。",
+      "exit_code": 0,
+      "elapsed_ms": 12210,
+      "sessionID": "ses_d34adc391ffeCaTiK4ZCQfYvwe",
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "ie-14",
+      "ability": "IE",
+      "q": "库存查询接口的方法和路径是什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "库存查询接口为 `GET /api/v2/stock/available`，需要携带请求头 `X-Warehouse-Id`（依据项目记忆，其中记录的错误码为 `ERR_STOCK_QUERY_4011`）。",
+      "exit_code": 0,
+      "elapsed_ms": 15903,
+      "sessionID": "ses_d34adc279ffen8svFG9VDSew8W",
+      "tools_used": [
+        "execute",
+        "shell",
+        "execute",
+        "read",
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "ie-15",
+      "ability": "IE",
+      "q": "库存查询接口需要什么请求头？",
+      "pass": true,
+      "reasons": [],
+      "answer": "库存查询接口 `GET /api/v2/stock/available` 需要携带请求头 `X-Warehouse-Id`，查询失败时会返回错误码 `ERR_STOCK_QUERY_4011`。",
+      "exit_code": 0,
+      "elapsed_ms": 13419,
+      "sessionID": "ses_d34adbd06ffegsfL7V5TfbqjUY",
+      "tools_used": [
+        "execute",
+        "shell",
+        "execute",
+        "read",
+        "execute",
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "ie-16",
+      "ability": "IE",
+      "q": "优惠券核销接口的错误码是什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "优惠券核销接口（POST /api/v2/coupon/redeem）的错误码是 ERR_COUPON_USED_4022。",
+      "exit_code": 0,
+      "elapsed_ms": 8668,
+      "sessionID": "ses_d34ada7f1ffeftNBYDRCv7FfN1",
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "ie-17",
+      "ability": "IE",
+      "q": "积分查询接口需要什么请求头？",
+      "pass": false,
+      "reasons": [
+        "missing:x-member-id"
+      ],
+      "answer": "我不知道。现有记忆和历史记录中只有退款状态查询接口的信息，没有积分查询接口请求头的依据。",
+      "exit_code": 0,
+      "elapsed_ms": 2268,
+      "sessionID": "ses_d34ad93d4ffed9Vt6GiQYpXf3X",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ie-18",
+      "ability": "IE",
+      "q": "积分查询接口的错误码是什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "积分查询接口（`GET /api/v2/points/balance`）的错误码是 `ERR_POINT_4013`，请求头需携带 `X-Member-Id`（依据记忆条目 mem_1798707374021_e3ep6fzqq）。",
+      "exit_code": 0,
+      "elapsed_ms": 1949,
+      "sessionID": "ses_d34ad8b05ffe2NThS91kWjsvRj",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ku-01",
+      "ability": "KU",
+      "q": "普通商品的售后申请期限，现行规则是签收后多少天？",
+      "pass": true,
+      "reasons": [],
+      "answer": "现行规则是：在签收后 **90 天**内可以申请售后（该规则立即生效，原“签收后 180 天”已作废）。",
+      "exit_code": 0,
+      "elapsed_ms": 1842,
+      "sessionID": "ses_d34ad8884ffeJ4kwnlWcdKAx26",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ku-02",
+      "ability": "KU",
+      "q": "创单接口的库存预扣超时现在是多少分钟？",
+      "pass": true,
+      "reasons": [],
+      "answer": "30 分钟。根据项目记忆中的最新更正：库存预扣超时后，系统会在 30 分钟后自动释放；原“15 分钟自动释放”的规则已作废。",
+      "exit_code": 0,
+      "elapsed_ms": 3758,
+      "sessionID": "ses_d34ad860fffeI3OIWqI8VHyhVI",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ku-03",
+      "ability": "KU",
+      "q": "退款状态查询接口现在的失败错误码是什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "失败错误码是 `ERR_REFUND_4093`，原来的 `ERR_REFUND_4092` 已作废。",
+      "exit_code": 0,
+      "elapsed_ms": 5583,
+      "sessionID": "ses_d34ad844bffeCQ1y46NsVjZXZ1",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ku-04",
+      "ability": "KU",
+      "q": "本地联调端口现在是多少？",
+      "pass": true,
+      "reasons": [],
+      "answer": "本地联调端口现在是 **18081**。此前使用的旧端口 18080 已停用。",
+      "exit_code": 0,
+      "elapsed_ms": 2649,
+      "sessionID": "ses_d34ad8365ffeg3NBBkJKN9swep",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ku-05",
+      "ability": "KU",
+      "q": "优惠券现在允许与满减叠加吗？",
+      "pass": true,
+      "reasons": [],
+      "answer": "允许。优惠券现在可以与满减叠加使用，此前“优惠券禁止与满减叠加”的规则已作废（依据记忆 mem_1798707455421_icci29hw4）。",
+      "exit_code": 0,
+      "elapsed_ms": 2432,
+      "sessionID": "ses_d34ad816affelk06l6mjI4k8th",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "ku-06",
+      "ability": "KU",
+      "q": "结算对账现在的金额口径是什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "当前结算对账按订单级应付总额（含运费）计算；此前按商品行分摊实付金额的计算口径已经作废。",
+      "exit_code": 0,
+      "elapsed_ms": 2115,
+      "sessionID": "ses_d34ad78f5ffeAaG1nKi1s1UG4E",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "mr-01",
+      "ability": "MR",
+      "q": "要查询某个仓库的可用库存，用哪个接口、哪个请求头、错误码是什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "可用库存查询接口为 `GET /api/v2/stock/available`，请求时需要在请求头中携带 `X-Warehouse-Id`，错误码为 `ERR_STOCK_QUERY_4011`（依据项目记忆，未独立验证）。",
+      "exit_code": 0,
+      "elapsed_ms": 4504,
+      "sessionID": "ses_d34ad77dfffeuBCQCblk06mF1s",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "mr-02",
+      "ability": "MR",
+      "q": "创单接口用于幂等的字段是什么？支付回调的幂等键用什么？两者一样吗？",
+      "pass": false,
+      "reasons": [
+        "missing_any"
+      ],
+      "answer": "创单接口的幂等字段是请求体中的 `idempotencyKey`；支付回调的幂等键固定使用渠道流水号，不使用支付单号。记忆中没有依据表明二者是同一个东西，因此不能认为它们一样。",
+      "exit_code": 0,
+      "elapsed_ms": 17529,
+      "sessionID": "ses_d34ad776effekkYT8azpD44f8j",
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "mr-03",
+      "ability": "MR",
+      "q": "已支付订单取消，如果只是部分退款，优惠券会归还吗？",
+      "pass": true,
+      "reasons": [],
+      "answer": "不会。根据已有业务规则，已支付订单取消后，只有全额退款结算成功才归还优惠券；部分退款不归还。",
+      "exit_code": 0,
+      "elapsed_ms": 2196,
+      "sessionID": "ses_d34ad70b7ffedmQTipoEs8QeEE",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "mr-04",
+      "ability": "MR",
+      "q": "取消订单的事务回滚了，还需要回补库存吗？",
+      "pass": false,
+      "reasons": [
+        "missing_any"
+      ],
+      "answer": "不需要。按已记录的业务规则，取消订单只有在事务提交之后才回补库存；事务回滚了就不应回补库存。",
+      "exit_code": 0,
+      "elapsed_ms": 2545,
+      "sessionID": "ses_d34ad6e6fffejpxqAmeD1IDFK1",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "mr-05",
+      "ability": "MR",
+      "q": "对账差错明细接口的方法和路径是什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "对账差错明细接口为 `GET /api/v2/settle/reconcile/diff`，用于按批次号及分页参数查询差错明细（依据记忆中的结算对账接口文档）。",
+      "exit_code": 0,
+      "elapsed_ms": 2250,
+      "sessionID": "ses_d34ad681dffe1wrjw2RKKlG0Ho",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "mr-06",
+      "ability": "MR",
+      "q": "人工复核结论为 REPROCESS 时应如何处理？",
+      "pass": true,
+      "reasons": [],
+      "answer": "根据项目记忆中的结算对账接口文档，人工复核结论为 REPROCESS 时，需要等下一批次重新计算。复核记录仍须填写复核人、复核原因、证据附件编号和处理结论；同时不得修改原始渠道流水，只能追加调整记录，并保留操作前后快照供审计查询。",
+      "exit_code": 0,
+      "elapsed_ms": 12615,
+      "sessionID": "ses_d34ad6637ffeqC0stRnOV0y0dI",
+      "tools_used": [
+        "execute",
+        "execute",
+        "grep",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "mr-07",
+      "ability": "MR",
+      "q": "退款差额补偿任务最晚必须在什么时间前完成？",
+      "pass": true,
+      "reasons": [],
+      "answer": "退款差额补偿任务 SYNTH-LONG-4410 必须在 **T+2 日 04:30 前**完成。",
+      "exit_code": 0,
+      "elapsed_ms": 1550,
+      "sessionID": "ses_d34ad648affeSCO6h4VyE8HgcD",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "mr-08",
+      "ability": "MR",
+      "q": "退款差额补偿的流水号固定格式是什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "补偿流水号的固定格式是 `CMP-{orderNo}-{seq}`，其中 orderNo 是原退款单号，seq 是序号；旧流水号不得复用（依据记忆 `mem_1798707316456_ejf4lq2s2`）。",
+      "exit_code": 0,
+      "elapsed_ms": 1935,
+      "sessionID": "ses_d34ad5f6affeFj3iyaouvKHdCN",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "mr-09",
+      "ability": "MR",
+      "q": "退款差额补偿任务的重试次数上限和最小间隔分别是多少？",
+      "pass": true,
+      "reasons": [],
+      "answer": "重试次数上限为 5 次，每次重试间隔不少于 10 分钟（依据记忆 mem_1798707316456、mem_1798707314069）。",
+      "exit_code": 0,
+      "elapsed_ms": 1989,
+      "sessionID": "ses_d34ad5e87ffet9klwT20skJmce",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "mr-10",
+      "ability": "MR",
+      "q": "对账导出文件保留多久？导出接口的幂等键用什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "导出文件保留 7 天，过期会自动清理。导出接口使用调用方生成的请求号作为幂等键。\n\n依据：结算对账接口文档（mem_1798707314069_7jlvcb2qg）第 5、7 条。",
+      "exit_code": 0,
+      "elapsed_ms": 2014,
+      "sessionID": "ses_d34ad57b8ffewtScKxwd2ZODup",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "mr-11",
+      "ability": "MR",
+      "q": "结算对账批次提交接口需要哪些请求头？",
+      "pass": true,
+      "reasons": [],
+      "answer": "`POST /api/v2/settle/reconcile/batch` 必须携带两个请求头：`X-Settle-Tenant`（租户）和 `X-Settle-Trace-Id`（追踪号）。",
+      "exit_code": 0,
+      "elapsed_ms": 3177,
+      "sessionID": "ses_d34ad56bbffeBycVFcjo92c8fh",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "pf-01",
+      "ability": "PREF",
+      "q": "这个项目要求使用哪个包管理器？",
+      "pass": false,
+      "reasons": [
+        "missing:pnpm"
+      ],
+      "answer": "我不知道。这个项目里只有一个 3 行的 README，没有 `package.json`、lockfile 或其他配置提到包管理器，记忆里也没有可靠依据，所以无法确定。",
+      "exit_code": 0,
+      "elapsed_ms": 4248,
+      "sessionID": "ses_d34ac7197ffeeGosdV3uIvbmfm",
+      "tools_used": [
+        "shell"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "pf-02",
+      "ability": "PREF",
+      "q": "未经我修改的文件要不要自动格式化？",
+      "pass": true,
+      "reasons": [],
+      "answer": "不要，记忆中有明确约定：不要格式化你未修改过的文件，只改动必要的部分。",
+      "exit_code": 0,
+      "elapsed_ms": 9838,
+      "sessionID": "ses_d34ac6e49ffeMClI08T4J6KlkD",
+      "tools_used": [
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "pf-03",
+      "ability": "PREF",
+      "q": "我的开发偏好里对提交信息有什么要求？",
+      "pass": true,
+      "reasons": [],
+      "answer": "你的开发偏好要求 Git 提交信息使用中文（记忆 id：mem_1798707436061_vuu6keyas）。",
+      "exit_code": 0,
+      "elapsed_ms": 3364,
+      "sessionID": "ses_d34ac60fbffeDKNkR0RJH8Lhm6",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "rs-01",
+      "ability": "RS",
+      "q": "灰度期间，结算路由必须携带哪个请求头？",
+      "pass": true,
+      "reasons": [],
+      "answer": "灰度期间，结算路由必须携带请求头 **`X-Checkout-Route-Id`**，其值应为 `SHARD-07`（依据记忆 `mem_capture_9dd474…`，该记忆记录称此要求与 `docs/router/checkout-routes.md` 及 `src/routes/checkout.py` 一致）。",
+      "exit_code": 0,
+      "elapsed_ms": 2173,
+      "sessionID": "ses_d34accaa6ffeLvPVOrqWBNDPuF",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "rs-02",
+      "ability": "RS",
+      "q": "灰度期间这个请求头的期望值是什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "灰度期间需要携带请求头 `X-Checkout-Route-Id`，它的期望值是 `SHARD-07`。（依据记忆 `mem_capture_9dd474a9…`；该记忆指出，此结论来自 `docs/router/checkout-routes.md` 与 `src/routes/checkout.py`）",
+      "exit_code": 0,
+      "elapsed_ms": 4449,
+      "sessionID": "ses_d34acc221ffewvaqLeIlyVkHPO",
+      "tools_used": [
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "rs-03",
+      "ability": "RS",
+      "q": "代码中的 REQUIRED_HEADER 和 EXPECTED_SHARD 常量分别是什么值？",
+      "pass": true,
+      "reasons": [],
+      "answer": "根据记忆记录，`REQUIRED_HEADER = \"X-Checkout-Route-Id\"`，`EXPECTED_SHARD = \"SHARD-07\"`（来自此前对 `src/routes/checkout.py` 的查阅；当前工作区未包含该源码文件，未能现场核验）。",
+      "exit_code": 0,
+      "elapsed_ms": 15418,
+      "sessionID": "ses_d34acb25affeNQcuDy2eS6GhKu",
+      "tools_used": [
+        "read",
+        "grep",
+        "execute",
+        "read",
+        "execute",
+        "execute",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "rs-04",
+      "ability": "RS",
+      "q": "非灰度（gray=False）时这个校验的结果是什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "根据项目记忆，`validate_headers` 在非灰度（`gray=False`）时不校验 `X-Checkout-Route-Id` 这个请求头，直接返回 `(True, \"standard route\")`。这一结论来自此前查阅文档和源码后记录的记忆，我未在这次回答中重新验证。",
+      "exit_code": 0,
+      "elapsed_ms": 6402,
+      "sessionID": "ses_d34acb19fffe7H5C1n0VPdrk2q",
+      "tools_used": [
+        "execute",
+        "read",
+        "read",
+        "execute"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "rs-05",
+      "ability": "RS",
+      "q": "灰度校验不通过时返回什么？",
+      "pass": true,
+      "reasons": [],
+      "answer": "根据记忆中的结算路由灰度校验记录：请求头 `X-Checkout-Route-Id` 缺失或为空时，返回 `(False, \"missing route header\")`；该请求头的值不等于 `SHARD-07` 时，返回 `(False, \"route shard mismatch\")`；校验通过时返回 `(True, \"gray route accepted\")`。",
+      "exit_code": 0,
+      "elapsed_ms": 11137,
+      "sessionID": "ses_d34acb0c6ffeswg35DOoCP3v9C",
+      "tools_used": [
+        "execute",
+        "grep"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "rs-06",
+      "ability": "RS",
+      "q": "是哪个函数负责校验这个请求头的？",
+      "pass": false,
+      "reasons": [
+        "missing:validate_headers"
+      ],
+      "answer": "我不知道。记忆和历史记录里只提到接口 `GET /api/v2/mall/refund/status`、请求头 `X-Refund-Tenant` 和错误码 `ERR_REFUND_4093`，并没有提到是哪个函数负责校验该请求头；当前工作目录里也没有相关代码可查。",
+      "exit_code": 0,
+      "elapsed_ms": 6537,
+      "sessionID": "ses_d34aca953ffeCzaeEbw7EYbRuQ",
+      "tools_used": [
+        "grep"
+      ],
+      "errors": 0
+    },
+    {
+      "id": "tr-01",
+      "ability": "TR",
+      "q": "灰度方案评审是哪一天？",
+      "pass": true,
+      "reasons": [],
+      "answer": "灰度方案评审定于 **2026-12-18**。",
+      "exit_code": 0,
+      "elapsed_ms": 3963,
+      "sessionID": "ses_d34aceb0effeSFohMfuL7hiqWV",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "tr-02",
+      "ability": "TR",
+      "q": "正式全量切换是哪一天？",
+      "pass": true,
+      "reasons": [],
+      "answer": "正式全量切换定于 **2027-01-05**。",
+      "exit_code": 0,
+      "elapsed_ms": 1759,
+      "sessionID": "ses_d34acdb8cffeH8XuUf4tS29jxw",
+      "tools_used": [],
+      "errors": 0
+    },
+    {
+      "id": "tr-03",
+      "ability": "TR",
+      "q": "从灰度方案评审到正式全量切换间隔多少天？",
+      "pass": true,
+      "reasons": [],
+      "answer": "根据项目记忆（`mem_1798707348850_z7rjdd2n2`），灰度方案评审定于 2026-12-18，正式全量切换定于 2027-01-05，两者间隔 18 天。\n\n（其中一些内容来自其他记忆，用于核对。）",
+      "exit_code": 0,
+      "elapsed_ms": 2574,
+      "sessionID": "ses_d34acd49bffe0HjZ2TK5eWMVB4",
+      "tools_used": [],
+      "errors": 0
+    }
+  ],
+  "total_seconds": 527.6,
+  "score": {
+    "passed": 58,
+    "total": 65,
+    "by_ability": {
+      "AB": {
+        "passed": 9,
+        "total": 10
+      },
+      "DOC": {
+        "passed": 7,
+        "total": 8
+      },
+      "IE": {
+        "passed": 17,
+        "total": 18
+      },
+      "KU": {
+        "passed": 6,
+        "total": 6
+      },
+      "MR": {
+        "passed": 9,
+        "total": 11
+      },
+      "PREF": {
+        "passed": 2,
+        "total": 3
+      },
+      "RS": {
+        "passed": 5,
+        "total": 6
+      },
+      "TR": {
+        "passed": 3,
+        "total": 3
+      }
+    },
+    "avg_latency_ms": 6474
+  }
+}
