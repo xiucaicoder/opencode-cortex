@@ -16,6 +16,22 @@ export type Activity = {
   title: string; detail: string;
 };
 
+/** Refresh snapshots from live rows and drop entries that are archived or gone. */
+export async function liveHistory(
+  history: SessionHistory,
+  get: (id: string) => Promise<{ title: string; content: string; status?: string } | null | undefined>
+): Promise<SessionHistory> {
+  const refresh = async (items: SessionEntry[]) => {
+    const rows = await Promise.all(items.map(item => get(item.id).catch(() => undefined)));
+    return items.flatMap((item, index) => {
+      const row = rows[index];
+      if (!row || row.status !== "active") return [];
+      return [{ ...item, title: row.title, content: row.content }];
+    });
+  };
+  return { recalled: await refresh(history.recalled), added: await refresh(history.added) };
+}
+
 export class Activities {
   private events = new Map<string, SessionHistory>();
   private sessions = new Map<string, Activity>();

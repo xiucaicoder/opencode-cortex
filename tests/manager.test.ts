@@ -2,6 +2,7 @@ import { explicitAdoption, parseExtractionItems } from "../src/extraction.js";
 import { expect, test } from "bun:test";
 import { createTestRuntime } from "./helpers.js";
 import { managerRequest, trackExtraction } from "../src/manager.js";
+import { liveHistory } from "../src/activity.js";
 import { dream } from "../src/dream.js";
 import { reportText, filterEntries, listOffset, sourceSession, experienceText, inspectHistoryItem, type Filter } from "../src/management-ui.js";
 
@@ -134,6 +135,25 @@ test("experience sections and links only display information available in the or
   expect(sourceSession("opencode-session:ses_test123/message:msg_abc")).toBe("ses_test123");
   expect(sourceSession("opencode-session:../../path/message:msg_abc")).toBeUndefined();
   expect(sourceSession(null)).toBeUndefined();
+});
+
+test("sidebar history hides archived entries and refreshes edited content", async () => {
+  const history = {
+    recalled: [
+      { id: "a", title: "旧标题", content: "旧内容", at: 1, trigger: "用户提问" },
+      { id: "b", title: "b", content: "b", at: 2, trigger: "用户提问" },
+      { id: "c", title: "c", content: "c", at: 3, trigger: "用户提问" },
+    ],
+    added: [],
+  };
+  const live = await liveHistory(history, async id =>
+    id === "a" ? { title: "新标题", content: "新内容", status: "active" }
+      : id === "b" ? { title: "b", content: "b", status: "archived" }
+      : undefined);
+  expect(live).toEqual({
+    recalled: [{ id: "a", title: "新标题", content: "新内容", at: 1, trigger: "用户提问" }],
+    added: [],
+  });
 });
 
 test("idle extraction distinguishes facts from experience and cannot invent script attachments", () => {

@@ -6,7 +6,7 @@ import type { Plugin } from "@opencode/plugin/tui";
 import { createElement, insert, setProp } from "@opentui/solid";
 // @ts-ignore optional host peer
 import { createSignal, onCleanup, createEffect } from "solid-js";
-import { sidebarLine, activityRpc, type Activity, type SessionHistory } from "./activity.js";
+import { sidebarLine, activityRpc, type Activity, type SessionEntry, type SessionHistory } from "./activity.js";
 
 const plugin: Plugin.Definition = {
   id: "opencode-cortex:tui",
@@ -38,12 +38,15 @@ const plugin: Plugin.Definition = {
       opened = true;
       try {
         if (id && kind) {
-          const raw = await client.history(id, { location: ctx.location, signal: AbortSignal.timeout(3000) });
-          const items = (JSON.parse(String(raw)) as SessionHistory)[kind];
+          const load = async (): Promise<SessionEntry[]> => {
+            const raw = await client.history(id, { location: ctx.location, signal: AbortSignal.timeout(3000) });
+            return (JSON.parse(String(raw)) as SessionHistory)[kind];
+          };
           const title = kind === "recalled" ? "本次会话召回" : "本次会话新增";
           const dialog = ctx.ui.dialog;
-          if (!items.length) return await dialog.alert({ title, message: "当前会话暂无记录" });
+          let items = await load();
           while (true) {
+            if (!items.length) return await dialog.alert({ title, message: "当前会话暂无记录" });
             const selected = await dialog.select({
               title: title + " · 最近 " + items.length + " 条",
               placeholder: "搜索标题或内容",
@@ -57,6 +60,8 @@ const plugin: Plugin.Definition = {
             if (selected === undefined) return;
             const entry = items[selected]!;
             await inspectHistoryItem(dialog, manage, entry);
+            // Archived items disappear and edits show up immediately.
+            items = await load();
           }
         }
       } catch {

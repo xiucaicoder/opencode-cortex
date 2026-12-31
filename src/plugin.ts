@@ -1,6 +1,6 @@
 import { LEARN_PROMPT, ToolReceipts } from "./learning.js";
 import { managerRequest } from "./manager.js";
-import { Activities, activityRpc } from "./activity.js";
+import { Activities, activityRpc, liveHistory } from "./activity.js";
 import { dream } from "./dream.js";
 import { ExtractionQueue } from "./extraction-queue.js";
 import { readFileSync } from "node:fs";
@@ -66,7 +66,9 @@ const OpenCodeCortexPlugin: Plugin = {
     const activity = new Activities(config.autoExtract.enabled);
     const registration = await ctx.rpc?.register?.(activityRpc, {
       manage: async input => managerRequest(runtime, String(input)),
-      history: async id => JSON.stringify(activity.history(String(id))),
+      history: async id => JSON.stringify(await liveHistory(
+        activity.history(String(id)), memoryId => runtime.store.getById(memoryId)
+      )),
       read: async id => JSON.stringify({ ...activity.get(String(id)), total: await runtime.store.countActive() }),
     }).catch(() => { log("activity RPC unavailable"); });
 
