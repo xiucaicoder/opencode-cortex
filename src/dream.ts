@@ -14,14 +14,23 @@ function qualifiers(text: string) {
 type ReadSession = (id: string) => Promise<RawSessionMessage[]>;
 
 // An order of insertion alone cannot prove a change of business rules.
-async function correction(old: MemoryRecord, current: MemoryRecord, at: number, read: ReadSession) {
+async function correction(old: MemoryRecord, current: MemoryRecord, at: number, read: ReadSession, service: Runtime["service"]) {
   const ref = /^opencode-session:([^/]+)\/message:(.+)$/.exec(current.source_ref ?? "");
-  if (!ref || current.title !== old.title || old.content.includes("\n")) return false;
+  if (current.title !== old.title || old.content.includes("\n")) return false;
   try {
-    const messages = toExtractMessages(await read(decodeURIComponent(ref[1]!)));
-    const source = messages.find(m => m.id === decodeURIComponent(ref[2]!));
-    if (!source || source.role !== "user" || source.created !== at) return false;
-    const text = source.text.trim();
+    let text: string;
+    if (current.source_ref === "local:user") {
+      const snapshot = await service.getSourceSnapshot(current.id);
+      const source = snapshot?.messages[0];
+      if (!source || snapshot?.truncated || source.role !== "user") return false;
+      text = source.text.trim();
+    } else {
+      if (!ref) return false;
+      const messages = toExtractMessages(await read(decodeURIComponent(ref[1]!)));
+      const source = messages.find(m => m.id === decodeURIComponent(ref[2]!));
+      if (!source || source.role !== "user" || source.created !== at) return false;
+      text = source.text.trim();
+    }
     return /^(?:确认更正|更正|纠正|修正|规则变更|最新规则)[：:，,\s]/u.test(text) &&
       text.replace(/^[^：:，,\s]+[：:，,\s]+/u, "").trim() === current.content &&
       !/[?？]|可能|假设|猜测/u.test(text);
@@ -65,7 +74,7 @@ export async function dream(runtime: Pick<Runtime, "config" | "store" | "service
         const compatible = compatibleEvidence(a.content,b.content) && compatibleEvidence(b.content,a.content);
         let action: Parameters<typeof service.consolidate>[2];
         if (label === "conflict") {
-          action = ta && tb && ta !== tb && await correction(older, newer, Math.max(ta,tb), read)
+          action = ta && tb && ta !== tb && await correction(older, newer, Math.max(ta,tb), read, service)
             ? "correct" : "conflict";
         } else if (!compatible) {
           // A number mismatch alone cannot prove that a newer rule supersedes another.

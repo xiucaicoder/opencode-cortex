@@ -2,11 +2,50 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Context } from "@opencode/plugin/promise/plugin";
-import { runAutoExtraction } from "../src/extraction.js";
+import { buildSourceSnapshot, runAutoExtraction } from "../src/extraction.js";
 import { registerMemoryTools } from "../src/tools.js";
 import { createTestRuntime } from "./helpers.js";
 
 describe("tool registration", () => {
+  it("keeps only the relevant bounded source, including a late citation", () => {
+    const message = { id: "private-id", role: "user" as const, created: 1, text: "前".repeat(14000) + "退款等待期为五天" };
+    const saved = buildSourceSnapshot([message], message.id, "退款等待期为五天", []);
+    expect(saved?.truncated).toBe(true);
+    expect(saved?.messages[0]?.text).toEndWith("退款等待期为五天");
+    expect(saved?.messages[0]?.text.length).toBe(12000);
+    expect(JSON.stringify(saved)).not.toContain(message.id);
+    expect(buildSourceSnapshot([message], message.id, message.text, [])).toBeUndefined();
+  });
+
+  it("captures a late user document fragment even when its summary is paraphrased", async () => {
+    const runtime = createTestRuntime();
+    try {
+      const fact = "蓝桥交易清算截止时间是每天凌晨四点半，逾期转入下一批。";
+      const text = "接口说明，".repeat(3000) + fact + "补偿批次仅限原渠道。";
+      const deps = {
+        service: runtime.service,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => [{ id: "doc", type: "user", text, time: { created: 10 } }],
+        generate: async () => "[]",
+      };
+      const first = await runAutoExtraction("late", runtime.config, deps);
+      expect(first.hasMore).toBe(true);
+      const second = await runAutoExtraction("late", runtime.config, {
+        ...deps,
+        generate: async () => JSON.stringify([{
+          action: "add", kind: "knowledge", category: "domain_rule", title: "蓝桥交易清算",
+          content: "蓝桥交易清算截止时间是每天凌晨四点半", confidence: "confirmed",
+          evidence_index: 1, evidence_quote: fact,
+        }]),
+      });
+      expect(second).toMatchObject({ added: 1, hasMore: false });
+      const snapshot = await runtime.service.getSourceSnapshot(second.additions![0]!.id);
+      expect(snapshot?.truncated).toBe(true);
+      expect(snapshot?.messages[0]?.text).toContain("补偿批次仅限原渠道。");
+    } finally {
+      await runtime.cleanup();
+    }
+  });
   it("registers exactly memory_search and memory_mutate", async () => {
     const runtime = createTestRuntime();
     const added: Array<{ name: string; execute: (args: unknown, ctx: unknown) => Promise<{ content: string }> }> = [];
@@ -72,7 +111,7 @@ describe("tool registration", () => {
       }, toolContext);
       expect(JSON.parse(rejected.content)).toMatchObject({ code: "unverified_evidence" });
       expect((await runtime.service.listActive())[0]).toMatchObject({
-        source: "manual", source_ref: "opencode-session:s1/message:user-message",
+        source: "manual", source_ref: "local:user",
       });
 
       const invalid = JSON.parse(
@@ -182,7 +221,7 @@ describe("tool registration", () => {
       const plain = JSON.parse((await search.execute({ source_id: noSource.id }, {})).content) as Record<string, unknown>;
       expect(plain).toEqual({
         id: noSource.id, title: "手工规则", content: "手工记忆正文",
-        original_available: false, note: "该记忆无原始会话引用，以上为当前完整正文",
+        original_available: false, note: "未另存原文，以上为当前完整正文",
       });
 
       const unavailable = JSON.parse((await search.execute({ source_id: missing.id }, {})).content) as {
@@ -191,8 +230,7 @@ describe("tool registration", () => {
       expect(unavailable).toMatchObject({ content: "来源会话丢失", original_available: false });
       expect(unavailable.note).toBeTruthy();
 
-      // Compaction or session deletion drops the message from session.context(),
-      // so source_id falls back to the redacted local snapshot saved beside the memory.
+      // New sources must work without even trying session.context().
       const compactedDoc =
         "商城统一下单接口 v2 规范：POST /api/v2/mall/order/create，Header X-Mall-Channel，必填 skuId/quantity/couponCode/idempotencyKey，超时 15 分钟自动释放，锁库存错误码 ERR_STOCK_LOCK_4009。" +
         "补充详细字段说明：".repeat(30) +
@@ -228,8 +266,9 @@ describe("tool registration", () => {
       const compactedId = extracted.additions![0]!.id;
 
       added.length = 0;
+      let reads = 0;
       await registerMemoryTools(ctx, runtime.service, {
-        getMessages: async () => [{ id: "u-post", type: "user", text: "压缩后的新消息" }],
+        getMessages: async () => { reads++; throw Error("no host"); },
         blockedPatterns: [],
         onWrite: () => {},
       });
@@ -239,7 +278,8 @@ describe("tool registration", () => {
       };
       expect(recovered.original_available).toBe(true);
       expect(recovered.truncated).toBe(false);
-      expect(recovered.messages.map((m) => m.id)).toEqual(["u-pre", "a-pre"]);
+      expect(reads).toBe(0);
+      expect(recovered.messages.map((m) => m.id)).toEqual(["1"]);
       expect(recovered.messages[0]!.text).toContain("extraPromoTag");
       expect(recovered.messages[0]!.text).toContain("ERR_VIP_PROMO_4023");
       expect(recovered.messages[0]!.text).not.toContain("secret9999");
@@ -278,8 +318,15 @@ describe("tool registration", () => {
 
     let verifyCalls = 0;
     try {
+      let request = "记住：发版前必须先刷缓存";
+      const previous = "蓝桥网关调用费用服务时，Header 必填 X-Fees。错误码 FEE_MISSING。";
       await registerMemoryTools(ctx, runtime.service, {
-        getMessages: async () => [{ id: "u1", type: "user", text: "记住：发版前必须先刷缓存" }],
+        getMessages: async () => [
+          { id: "a0", type: "assistant", text: previous },
+          { id: "u1", type: "user", text: request, time: {
+            created: request.startsWith("归档") ? 30 : request.startsWith("更新") ? 20 : 10,
+          } },
+        ],
         verify: async () => {
           verifyCalls++;
           return [{ supported: true }];
@@ -288,6 +335,8 @@ describe("tool registration", () => {
         onWrite: () => {},
       });
       const mutate = added.find((tool) => tool.name === "memory_mutate")!;
+      expect((mutate as unknown as { description: string }).description).not.toContain("learn");
+      expect(JSON.parse((await mutate.execute({ action: "learn" }, {})).content).code).toBe("learning_disabled");
       const result = JSON.parse(
         (
           await mutate.execute(
@@ -303,6 +352,36 @@ describe("tool registration", () => {
       ) as { success: boolean; id: string };
       expect(result.success).toBe(true);
       expect(verifyCalls).toBe(0);
+
+      runtime.embedder.set("蓝桥费用\n蓝桥网关调用费用服务时，Header 必填 X-Fees。", 0);
+      runtime.embedder.set("蓝桥费用\n费用服务使用请求头 X-Fees-New。", 0);
+      const save = async () => JSON.parse((await mutate.execute({
+        action: "add", title: "蓝桥费用", category: "domain_rule",
+        content: "蓝桥网关调用费用服务时，Header 必填 X-Fees。", evidence_quote: "Header 必填 X-Fees",
+      }, { sessionID: "s2", messageID: "a2" })).content);
+      request = "分析一下这个接口";
+      expect((await save()).code).toBe("unverified_evidence");
+      request = "不要记住这条";
+      expect((await save()).code).toBe("unverified_evidence");
+      request = "把刚才的结论记住";
+      const manual = await save();
+      expect(manual.success).toBe(true);
+      expect((await runtime.service.getActive(manual.id))?.source_ref).toBe("local:assistant");
+      expect((await runtime.service.getSourceSnapshot(manual.id))?.messages[0]?.text).toBe(previous);
+      request = "更新这条记忆";
+      const updated = await mutate.execute({
+        action: "update", id: manual.id, version: 1, title: "蓝桥费用", category: "domain_rule",
+        content: "费用服务使用请求头 X-Fees-New。",
+      }, { sessionID: "s2", messageID: "a3" });
+      expect(JSON.parse(updated.content)).toMatchObject({ success: true, version: 2 });
+      expect(await runtime.service.getSourceSnapshot(manual.id)).toBeNull();
+      request = "归档这条记忆";
+      const archive = async (version: number) => JSON.parse((await mutate.execute({
+        action: "delete", id: manual.id, version,
+      }, { sessionID: "s2", messageID: "a4" })).content);
+      expect((await archive(1)).code).toBe("version_conflict");
+      expect((await archive(2)).success).toBe(true);
+      expect(await runtime.service.getActive(manual.id)).toBeUndefined();
 
       // Hide mutate when mutateEnabled=false
       added.length = 0;

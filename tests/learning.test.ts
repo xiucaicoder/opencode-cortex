@@ -4,7 +4,8 @@ import { registerMemoryTools } from "../src/tools.js";
 import { createTestRuntime } from "./helpers.js";
 import { readbackEvidence, type ToolSupport } from "../src/procedure.js";
 import { managerRequest } from "../src/manager.js";
-import type { RawSessionMessage } from "../src/extraction.js";
+import { runAutoExtraction, type RawSessionMessage } from "../src/extraction.js";
+import { ToolReceipts } from "../src/learning.js";
 
 const user = { type: "user", id: "u", text: "请检查测试环境。导出前必须先选择日期范围。" };
 const tool = (name: string, input: object, text: string) => ({
@@ -17,8 +18,10 @@ const run = tool("bash", {command: "python3 scripts/check.py"}, "检查成功");
 const assistant = (...content: object[]) => ({ type: "assistant", id: "a", content });
 const experience = {action:"learn", kind:"experience", title:"导出前检查", content:"选择日期范围后执行检查，确认检查成功再导出。", evidence_quote:"检查成功"};
 const script = {...experience,kind:"script",script_path:filePath};
-async function fixture(messages: RawSessionMessage[], strict = false) {
+async function fixture(messages: RawSessionMessage[], strict = false, autoLearn = true) {
   const r = createTestRuntime();
+  r.config.toolMutate.autoLearn = autoLearn;
+  const receipts = new ToolReceipts();
   const tools = new Map<string, {execute: (a: object,c: object) => Promise<{content:string}>}>();
   let after: (event: object) => Promise<void>;
   const ctx = {tool:{hook: (name: string, fn: typeof after) => {
@@ -26,7 +29,7 @@ async function fixture(messages: RawSessionMessage[], strict = false) {
   }, transform:(fn:Function) => fn({add:(t:any)=>tools.set(t.name,t)})}} as unknown as Context;
   const learned: string[] = [];
   await registerMemoryTools(ctx, r.service, {getMessages:async()=>messages, blockedPatterns:[], onWrite:()=>{},
-    onLearn: (_,entry)=>learned.push(entry.id), verifyMutate: strict});
+    onLearn: (_,entry)=>learned.push(entry.id), verifyMutate: strict, receipts});
   async function call(args: object, name = "memory_mutate") {
     return JSON.parse((await tools.get(name)!.execute(args, {sessionID:"s",messageID:"a"})).content);
   }
@@ -34,8 +37,30 @@ async function fixture(messages: RawSessionMessage[], strict = false) {
     await after({ sessionID: "s", messageID: "a", codemode: true, tool: "read", status: "completed",
       result: { content: [{ type: "text", text: "检查成功" }] }, ...fields });
   }
-  return {...r,call,learned,receipt};
+  return {...r,call,learned,receipt,receipts};
 }
+
+test("background capture uses nested tool evidence without exposing learn or raw payloads", async () => {
+  const text = "清算网关必须校验 X-Clearing-Route 请求头才能提交指令。";
+  const messages = [
+    { ...user, text: "调研清算网关的请求限制，给出可靠的代码结论。" },
+    assistant(tool("execute", { code: "return await tools.catalog({})" }, "见附件"), { type: "text", text }),
+  ];
+  const r = await fixture(messages, false, false);
+  try {
+    await r.receipt({ tool: "catalog", result: { content: text + "\nPRIVATE_RAW_ONLY" } });
+    const result = await runAutoExtraction("s", r.config, {
+      service: r.service, receipts: r.receipts, getMessages: async () => messages,
+      readPrompt: () => "PROMPT", generate: async prompt => {
+        expect(prompt).not.toContain("PRIVATE_RAW_ONLY");
+        return JSON.stringify([{ action: "add", kind: "knowledge", category: "domain_rule", title: "清算网关校验",
+          content: text, evidence_quote: text, evidence_index: 2, confidence: "tentative" }]);
+      },
+    });
+    expect(result).toMatchObject({ added: 1 });
+    expect(await r.store.listActive()).toMatchObject([{ review_note: "tentative", source_ref: "local:assistant" }]);
+  } finally { await r.cleanup(); }
+});
 
 test("learn records tentative experience immediately, without touching the idle cursor", async () => {
   const r = await fixture([user, assistant(run)]);

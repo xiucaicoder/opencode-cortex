@@ -22,6 +22,7 @@ for (const [exit, truncated] of [[1, false], [0, true]] as const) {
     readbackEvidence(messages, [], undefined, support);
     expect(support.size).toBe(0);
     const r = createTestRuntime();
+    r.config.toolMutate.autoLearn = true;
     try {
       await expect(learn(r.service, {
         action: "learn", kind: "experience", title: "测试环境发布", content: "发布成功", evidence_quote: "发布成功",

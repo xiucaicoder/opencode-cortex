@@ -45,6 +45,8 @@ export interface MemoryHit {
   source: MemorySource;
   source_ref?: string;
   tentative?: boolean;
+  /** A redacted original fragment is stored beside this entry. */
+  original?: boolean;
   updated_at: number;
   version: number;
 }
@@ -276,7 +278,19 @@ export class MemoryService {
     if (!includeConflicts && hits.length > 0) {
       await this.store.recordRecalls(hits.map((hit) => hit.id)).catch(() => {});
     }
-    return hits.map(toHit);
+    return this.withOriginal(hits.map(toHit));
+  }
+
+  /** Mark entries whose stored original can be expanded with memory_search(source_id). */
+  private async withOriginal(hits: MemoryHit[]): Promise<MemoryHit[]> {
+    if (hits.length === 0) return hits;
+    try {
+      const keys = await this.store.existingMetaKeys(hits.map(hit => "source." + hit.id));
+      for (const hit of hits) if (keys.has("source." + hit.id)) hit.original = true;
+    } catch {
+      // Best-effort annotation; search results stay usable without it.
+    }
+    return hits;
   }
 
   /** Semantic recall used by the per-turn context hook (stricter score threshold, bounded hits). */
@@ -292,7 +306,7 @@ export class MemoryService {
       relatedFile,
       tentativeScorePenalty: this.config.tentative.enabled ? this.config.tentative.scorePenalty : 1,
     });
-    return hits.map(toHit);
+    return this.withOriginal(hits.map(toHit));
   }
 
   /** Fast file-path recall used when an agent touches a project file. */
@@ -303,7 +317,7 @@ export class MemoryService {
     const safeLimit = Math.max(1, Math.min(20, Math.trunc(this.config.autoRecall.maxItems || 3)));
     const penalty = this.config.tentative.enabled ? this.config.tentative.scorePenalty : 1;
     const hits = await this.store.findByRelatedFile(trimmed, safeLimit, penalty);
-    return hits.map(toHit);
+    return this.withOriginal(hits.map(toHit));
   }
 
   /** Only injected versions count toward usage and tentative retention. */
@@ -458,7 +472,11 @@ export class MemoryService {
   }
 
   get learningEnabled(): boolean {
-    return this.config.autoExtract.enabled && this.config.tentative.enabled && this.config.toolMutate.enabled &&
+    return this.config.toolMutate.autoLearn && this.config.toolMutate.enabled && this.backgroundLearningEnabled;
+  }
+
+  get backgroundLearningEnabled(): boolean {
+    return this.config.autoExtract.enabled && this.config.tentative.enabled &&
       !this.config.autoCaptureDryRun && !this.config.autoExtract.verifyEnabled && !this.config.toolMutate.verifyEnabled;
   }
 
@@ -497,7 +515,7 @@ export class MemoryService {
     if (!raw) return null;
     try {
       const parsed = JSON.parse(raw) as Partial<SourceSnapshot>;
-      if (!Array.isArray(parsed.messages) || parsed.messages.length === 0) return null;
+      if (!Array.isArray(parsed?.messages) || parsed.messages.length === 0) return null;
       return {
         messages: parsed.messages.filter((m): m is { id: string; role: string; text: string } =>
           Boolean(m && typeof m.id === "string" && typeof m.role === "string" && typeof m.text === "string")),
@@ -517,7 +535,7 @@ export class MemoryService {
     return script;
   }
 
-  async mutateVerified(input: VerifiedMutation): Promise<MutateResult> {
+  async mutateVerified(input: VerifiedMutation, source?: SourceSnapshot): Promise<MutateResult> {
     await this.ready();
     this.assertNoSecrets({ title: input.title ?? "", content: input.content ?? "",
       related_files: normalizeRelatedFiles(input.related_files), source_ref: input.source_ref });
@@ -527,8 +545,12 @@ ${requiredString(input.content, "content")}`);
     const result = await this.store.inTransaction(async (store) => {
       const service = new MemoryService(this.config, this.project, store, this.embedder);
       try {
-        if (input.action === "add") return await service.add(input, "tool", vector, input);
-        if (input.action === "update") return await service.update(input, "tool", vector, input);
+        if (input.action === "add" || input.action === "update") {
+          const saved = input.action === "add" ? await service.add(input, "tool", vector, input)
+            : await service.update(input, "tool", vector, input);
+          if (source || input.action === "update") await store.setMeta("source." + saved.id, JSON.stringify(source ?? null));
+          return saved;
+        }
         await service.checkEvidenceTime(requiredString(input.id, "id"), input.evidence_at);
         return await service.archive(input, "tool");
       } catch (error) {
@@ -718,7 +740,7 @@ ${requiredString(input.content, "content")}`);
           } else {
             await service.update(input, "auto", vector, input);
             const source = sources?.get(input);
-            if (source && input.id) await store.setMeta("source." + input.id, JSON.stringify(source));
+            if (input.id) await store.setMeta("source." + input.id, JSON.stringify(source ?? null));
             result.updated++;
           }
         } catch (error) {

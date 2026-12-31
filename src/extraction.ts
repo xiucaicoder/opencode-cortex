@@ -1,6 +1,6 @@
-import { reusableScripts, type ScriptAttachment } from "./learning.js";
+import { reusableScripts, type ScriptAttachment, type ToolReceipts } from "./learning.js";
 import type { Snapshot } from "./activity.js";
-import { supportsConclusion, type ToolSupport, readbackEvidence, procedures, reconcileProcedures, type SessionPart } from "./procedure.js";
+import { supportsConclusion, supportsKnowledgeConclusion, type ToolSupport, readbackEvidence, procedures, reconcileProcedures, type SessionPart } from "./procedure.js";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CortexConfig } from "./config.js";
@@ -84,59 +84,28 @@ export type ExtractionOutcome = {
 
 export const SOURCE_SNAPSHOT_MAX_CHARS = 12000;
 
-/**
- * Capture a redacted, bounded snapshot of the originating turn when it holds
- * substantially more detail than the saved summary, so `source_id` readback
- * survives OpenCode session compaction or deletion.
- */
+/** Store the cited fragment independently of host session retention. */
 export function buildSourceSnapshot(
   messages: ExtractMessage[],
   anchorID: string,
   summaryContent: string,
   blockedPatterns: string[],
-  maxChars = SOURCE_SNAPSHOT_MAX_CHARS
+  maxChars = SOURCE_SNAPSHOT_MAX_CHARS,
+  excerpt?: string
 ): SourceSnapshot | undefined {
-  const index = messages.findIndex((message) => message.id === anchorID);
-  if (index < 0) return undefined;
-  const anchor = messages[index]!;
-  const selected: ExtractMessage[] = [];
-  if (anchor.role === "assistant") {
-    const previousUser = messages.slice(0, index).findLast((message) => message.role === "user");
-    if (previousUser) selected.push(previousUser);
-    selected.push(anchor);
-  } else {
-    selected.push(anchor);
-    const next = messages[index + 1];
-    if (next?.role === "assistant") selected.push(next);
-  }
-  const redacted = selected.map((message) => ({
-    id: message.id,
-    role: message.role,
-    text: redactSecrets(message.text, blockedPatterns).text,
-  }));
-  const totalChars = redacted.reduce((sum, message) => sum + [...message.text].length, 0);
-  if (totalChars <= [...summaryContent].length + 120) return undefined;
-  let remaining = maxChars;
-  let truncated = false;
-  const out: Array<{ id: string; role: string; text: string }> = [];
-  for (const [position, message] of redacted.entries()) {
-    const points = [...message.text];
-    if (points.length > remaining) {
-      if (remaining > 0) {
-        out.push({ id: message.id, role: message.role, text: points.slice(0, remaining).join("") });
-        remaining = 0;
-      }
-      truncated = true;
-      break;
-    }
-    out.push(message);
-    remaining -= points.length;
-    if (remaining === 0) {
-      if (position < redacted.length - 1) truncated = true;
-      break;
-    }
-  }
-  return out.length > 0 ? { messages: out, truncated } : undefined;
+  const anchor = messages.find(message => message.id === anchorID);
+  if (!anchor) return undefined;
+  // Keep the cited message, not its neighbours or any host identifiers.
+  const text = redactSecrets(anchor.text, blockedPatterns).text.trim();
+  if (!text || summaryContent.includes(text)) return undefined;
+  const points = [...text];
+  // A later increment can cite a fact well beyond the first 12K characters.
+  const match = points.length > maxChars ? text.indexOf(excerpt || summaryContent) : -1;
+  const offset = match > 0 ? Math.min(points.length - maxChars, [...text.slice(0, match)].length) : 0;
+  return {
+    messages: [{ id: "1", role: anchor.role, text: points.slice(offset, offset + maxChars).join("") }],
+    truncated: points.length > maxChars,
+  };
 }
 
 export function toExtractMessages(messages: RawSessionMessage[]): ExtractMessage[] {
@@ -631,9 +600,12 @@ async function groundItems(
       const adopted = reply?.role === "user" && explicitAdoption(reply.text);
       const readback = item.category === "pitfall" &&
         evidence.readback?.some(field => item.content.includes(field) && evidence_quote.includes(field));
-      const corroborated = evidence.support &&
-        (evidence.support.kind === "source" || item.category === "pitfall") &&
-        supportsConclusion(evidence.support, evidence_quote, item.content);
+      const corroborated = evidence.support && (
+        item.category === "pitfall"
+          ? evidence.support.kind !== "fact" &&
+            supportsConclusion(evidence.support, evidence_quote, item.content)
+          : supportsKnowledgeConclusion(evidence.support, evidence_quote, item.content)
+      );
       const verified = item.action === "add" && (confidence === "tentative" || confidence === "confirmed") &&
         evidence_quote && evidence.text.includes(evidence_quote) && (readback || corroborated) && !replyVeto;
       // User-provided material (for example pasted interface docs) summarized by the
@@ -757,6 +729,7 @@ async function groundItems(
 
 export interface ExtractionDeps {
   service: MemoryService;
+  receipts?: ToolReceipts;
   generate: (prompt: string) => Promise<string>;
   verify?: VerifyEvidence;
   readPrompt: () => string;
@@ -807,7 +780,8 @@ export async function runAutoExtraction(
     if (!config.autoExtract.verifyEnabled && config.tentative.enabled) {
       const summaries = new Map<string, string[]>();
       const support = new Map<string, ToolSupport>();
-      const proofs = readbackEvidence(rawMessages, config.blockedPatterns, summaries, support);
+      const evidenceMessages = deps.receipts?.expand(sessionID, rawMessages, true) ?? rawMessages;
+      const proofs = readbackEvidence(evidenceMessages, config.blockedPatterns, summaries, support);
       for (const message of allMessages) {
         message.actions = summaries.get(message.id);
         message.support = support.get(message.id);
@@ -859,7 +833,7 @@ export async function runAutoExtraction(
     // minimum. Skip the success cooldown until the backlog is drained.
     const hasBacklog = cursor.messageId !== null && state.last_extracted_at === null;
     const completedAt = increment.hasMore ? null : now;
-    const hasProof = increment.messages.some(m => m.readback?.length || m.support);
+    const hasProof = increment.messages.some(m => m.readback?.length || (m.support && m.support.kind !== "fact"));
     if (!hasProof && increment.userCount === 0) {
       // Assistant-only material cannot substantiate a new memory.
       const applied = await deps.service.applyExtractionBatch(
@@ -872,7 +846,7 @@ export async function runAutoExtraction(
     const verified = config.autoExtract.verifyEnabled ? [] :
       procedures(rawMessages, userIds, sessionID, config.blockedPatterns)
         .filter(item => !item.tentative || config.tentative.enabled);
-    const scripts = deps.service.learningEnabled && !increment.hasMore
+    const scripts = deps.service.backgroundLearningEnabled && !increment.hasMore
       ? reusableScripts(rawMessages, userIds, deps.service.projectRoot, sessionID, config.blockedPatterns)
       : new Map<AutoMutation, ScriptAttachment>();
     const short = !hasProof && !increment.hasMore && !hasBacklog && increment.totalChars < config.autoExtract.minInputChars;
@@ -992,7 +966,12 @@ export async function runAutoExtraction(
       for (const item of items) {
         const parsedRef = parseSessionSourceRef(item.source_ref);
         if (!parsedRef) continue;
-        const snapshot = buildSourceSnapshot(allMessages, parsedRef.messageID, item.content, config.blockedPatterns);
+        if (scripts.has(item) || item.kind === "experience" || recipes.includes(item)) continue;
+        const anchor = allMessages.find(message => message.id === parsedRef.messageID);
+        if (!anchor) continue;
+        item.source_ref = `local:${anchor.role}`;
+        const excerpt = increment.messages.find(message => message.id === anchor.id)?.text;
+        const snapshot = buildSourceSnapshot([anchor], anchor.id, item.content, config.blockedPatterns, undefined, excerpt);
         if (snapshot) sources.set(item, snapshot);
       }
       const applied = await timed("write", () =>

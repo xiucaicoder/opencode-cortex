@@ -70,7 +70,7 @@ export class ToolReceipts {
     if (this.messages.size > 64) this.messages.delete(this.messages.keys().next().value!);
   }
 
-  expand(session: string, turn: RawSessionMessage[]) {
+  expand(session: string, turn: RawSessionMessage[], idle = false) {
     return turn.map(m => {
       if (m.type !== "assistant" || !Array.isArray(m.content)) return m;
       const receipts = this.messages.get(session + ":" + m.id);
@@ -78,8 +78,9 @@ export class ToolReceipts {
       let inserted = false;
       const content = m.content.flatMap(p => {
         if (p.type !== "tool" || p.name !== "execute" || inserted) return [p];
+        if (idle && (p.state?.status !== "completed" || incompleteResult(p.state.metadata))) return [p];
         inserted = true;
-        return [...receipts, p];
+        return idle ? receipts : [...receipts, p];
       });
       return { ...m, content };
     });
@@ -240,7 +241,8 @@ export async function learn(service: MemoryService, args: LearnArgs, raw: RawSes
   const item: AutoMutation = proof ?? { action: "add", kind: kind === "script" ? undefined : kind, title, category,
     content: original ? quote : args.content, related_files, source_ref, evidence_at: user.time?.created || Date.now(),
     tentative: !original && !verification?.checked };
-  const source = kind === "knowledge"
+  if (kind === "knowledge") item.source_ref = match ? "local:tool" : "local:user";
+  const source = kind === "knowledge" && !match
     ? buildSourceSnapshot(toExtractMessages(turn), user.id, item.content, patterns)
     : undefined;
   const result = await service.learn(item, script, source);

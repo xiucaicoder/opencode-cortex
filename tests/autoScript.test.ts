@@ -21,6 +21,7 @@ const scriptArgs = {
 
 async function fixture(messages: RawSessionMessage[]) {
   const r = createTestRuntime();
+  r.config.toolMutate.autoLearn = true;
   const tools = new Map<string, { execute: (a: object, c: object) => Promise<{ content: string }>; description?: string }>();
   let after: ((event: object) => Promise<void>) | undefined;
   const ctx = {

@@ -741,6 +741,16 @@ export class MemoryStore {
     return this.getMetaWith(db, this.metaKey(key));
   }
 
+  async existingMetaKeys(keys: string[]): Promise<Set<string>> {
+    if (!keys.length) return new Set();
+    const db = await this.query();
+    if (this.readOnlySchema?.hasMeta === false) return new Set();
+    const rows = await db.all(
+      `SELECT key FROM project_meta WHERE key IN (${keys.map(() => "?").join(",")})`, ...keys
+    );
+    return new Set(rows.map(row => String(row.key)));
+  }
+
   async hasScriptSnapshot(snapshot: string): Promise<boolean> {
     const db = await this.query();
     return !!await db.get(

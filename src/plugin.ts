@@ -1,4 +1,4 @@
-import { LEARN_PROMPT } from "./learning.js";
+import { LEARN_PROMPT, ToolReceipts } from "./learning.js";
 import { managerRequest } from "./manager.js";
 import { Activities, activityRpc } from "./activity.js";
 import { dream } from "./dream.js";
@@ -234,7 +234,9 @@ const OpenCodeCortexPlugin: Plugin = {
       };
     };
 
+    const receipts = new ToolReceipts();
     await registerMemoryTools(ctx, service, {
+      receipts,
       getMessages,
       verify: createVerifyForSession(),
       blockedPatterns: config.blockedPatterns,
@@ -258,6 +260,7 @@ const OpenCodeCortexPlugin: Plugin = {
         verify: createVerifyForSession(sessionID),
         readPrompt: readExtractionPrompt,
         getMessages,
+        receipts,
       });
       if (result.status === "skipped") log("auto extraction: skipped", { session_id: sessionID, reason: result.reason });
       return result;

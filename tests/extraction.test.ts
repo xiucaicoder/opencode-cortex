@@ -271,7 +271,7 @@ describe("auto extraction", () => {
       expect(rows[0]?.title).toBe("退款审核");
       expect(rows[0]?.source).toBe("auto");
       const hits = await runtime.service.search("退款需要谁审核");
-      expect(hits[0]?.source_ref).toBe("opencode-session:s1/message:m1");
+      expect(hits[0]?.source_ref).toBe("local:user");
       expect(JSON.stringify(hits)).not.toContain(refund.evidence_quote);
       expect((await runtime.service.getSessionState("s1")).last_extracted_message_id).toBe("m2");
     } finally {
@@ -677,7 +677,7 @@ describe("auto extraction", () => {
         if (outcome.added) break;
       }
       expect((await reopened.service.listActive()).map((hit) => hit.source_ref))
-        .toEqual(["opencode-session:long/message:tail"]);
+        .toEqual(["local:user"]);
       const fragments = prompts.flatMap((prompt) =>
         prompt.split("## 本次对话增量\n")[1]!.trim().split("\n\n")[0]!.split("\n")
           .map((line) => JSON.parse(line).text as string)
@@ -790,7 +790,7 @@ describe("auto extraction", () => {
       });
       expect(outcome.added).toBe(1);
       expect((await runtime.service.listActive())[0]?.source_ref)
-        .toBe("opencode-session:interleaved/message:u2");
+        .toBe("local:user");
 
       // Index 2 is the assistant line: the prompt numbers all lines, but only
       // user lines may carry evidence.
@@ -1125,6 +1125,203 @@ describe("auto extraction", () => {
       const active = await runtime.service.listActive();
       expect(active).toHaveLength(1);
       expect(active[0]!.tentative).toBe(true);
+    } finally {
+      await runtime.cleanup();
+    }
+  });
+
+  it("extracts tentative knowledge corroborated by generic same-turn tools across a long research turn", async () => {
+    const runtime = createTestRuntime();
+    const rule = "普通商品退款冻结 15 天，字段 refundFreezeDays，错误码 ERR_FREEZE_LIMIT_503";
+    const rawOnly = "RAW_TOOL_ONLY_9981 内部原始详情不应外泄";
+    const tool = (name: string, output: string) => ({
+      type: "tool" as const,
+      name,
+      state: { status: "completed", input: { step: name }, content: [{ type: "text" as const, text: output }] },
+    });
+    const messages: RawSessionMessage[] = [
+      { id: "u-long", type: "user", text: "请调研普通商品退款冻结规则，说明字段、数值和错误码。", time: { created: 100 } },
+      { id: "w1", type: "assistant", content: [tool("mcp__billing__policy", `业务规则：${rule}。\n${rawOnly}`)], time: { created: 101 } },
+      { id: "w2", type: "assistant", content: [tool("shell", "排查输出 raw_step_2")], time: { created: 102 } },
+      { id: "w3", type: "assistant", content: [tool("custom_catalog", "目录输出 raw_step_3")], time: { created: 103 } },
+      { id: "w4", type: "assistant", content: [tool("workflow_runner", "流程输出 raw_step_4")], time: { created: 104 } },
+      { id: "w5", type: "assistant", content: [tool("mcp__ledger__snapshot", "快照输出 raw_step_5")], time: { created: 105 } },
+      { id: "w6", type: "assistant", content: [tool("shell", "汇总输出 raw_step_6")], time: { created: 106 } },
+      { id: "a-final", type: "assistant", text: `调研结论：${rule}。`, time: { created: 200 } },
+    ];
+    try {
+      let prompt = "";
+      const outcome = await runAutoExtraction("long-research", runtime.config, {
+        service: runtime.service,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => messages,
+        generate: async (value) => {
+          prompt = value;
+          return JSON.stringify([
+            {
+              action: "add",
+              kind: "knowledge",
+              title: "退款冻结规则",
+              category: "domain_rule",
+              content: rule,
+              related_files: [],
+              confidence: "tentative",
+              evidence_index: 2,
+              evidence_quote: rule,
+            },
+          ]);
+        },
+      });
+      expect(outcome).toMatchObject({ status: "ok", added: 1 });
+      const [saved] = await runtime.service.listActive();
+      expect(saved?.tentative).toBe(true);
+      expect(saved?.content).toBe(rule);
+      expect(saved?.source_ref).toBe("local:assistant");
+      expect(prompt).not.toContain("RAW_TOOL_ONLY_9981");
+      expect(prompt).not.toContain("内部原始详情");
+      const logText = readFileSync(join(runtime.config.storagePath, "..", "test.log"), "utf-8");
+      expect(logText).not.toContain("RAW_TOOL_ONLY_9981");
+      expect(logText).not.toContain("内部原始详情");
+    } finally {
+      await runtime.cleanup();
+    }
+  });
+
+  it("rejects generic tool knowledge with mismatched numbers, relationships, negation or failed tools", async () => {
+    const cases = [
+      {
+        label: "wrong number",
+        status: "completed",
+        output: "业务规则：普通商品退款冻结 15 天，字段 refundFreezeDays",
+        conclusion: "调研结论：普通商品退款冻结 30 天，字段 refundFreezeDays。",
+        content: "普通商品退款冻结 30 天，字段 refundFreezeDays",
+        quote: "普通商品退款冻结 30 天，字段 refundFreezeDays",
+      },
+      {
+        label: "negation flip",
+        status: "completed",
+        output: "业务规则：优惠券禁止与满减叠加，字段 couponStackable",
+        conclusion: "调研结论：优惠券允许与满减叠加，字段 couponStackable。",
+        content: "优惠券允许与满减叠加，字段 couponStackable",
+        quote: "优惠券允许与满减叠加，字段 couponStackable",
+      },
+      {
+        label: "swapped relationships",
+        status: "completed",
+        output: "字段关系：orderTimeoutMinutes=15，stockLockSeconds=30",
+        conclusion: "调研结论：字段关系：orderTimeoutMinutes=30，stockLockSeconds=15。",
+        content: "orderTimeoutMinutes=30，stockLockSeconds=15",
+        quote: "orderTimeoutMinutes=30，stockLockSeconds=15",
+      },
+      {
+        label: "reversed ordering",
+        status: "completed",
+        output: "字段关系：orderTimeoutMinutes 早于 stockLockSeconds",
+        conclusion: "调研结论：字段关系：stockLockSeconds 早于 orderTimeoutMinutes。",
+        content: "stockLockSeconds 早于 orderTimeoutMinutes",
+        quote: "stockLockSeconds 早于 orderTimeoutMinutes",
+      },
+      {
+        label: "failed tool",
+        status: "error",
+        output: "业务规则：普通商品退款冻结 15 天，字段 refundFreezeDays",
+        conclusion: "调研结论：普通商品退款冻结 15 天，字段 refundFreezeDays。",
+        content: "普通商品退款冻结 15 天，字段 refundFreezeDays",
+        quote: "普通商品退款冻结 15 天，字段 refundFreezeDays",
+      },
+      {
+        label: "uncertain guess",
+        status: "completed",
+        output: "业务规则：普通商品退款冻结 15 天，字段 refundFreezeDays",
+        conclusion: "调研结论：可能普通商品退款冻结 15 天，字段 refundFreezeDays。",
+        content: "可能普通商品退款冻结 15 天，字段 refundFreezeDays",
+        quote: "可能普通商品退款冻结 15 天，字段 refundFreezeDays",
+      },
+    ];
+    for (const [index, item] of cases.entries()) {
+      const runtime = createTestRuntime();
+      try {
+        const messages: RawSessionMessage[] = [
+          { id: "u-neg", type: "user", text: "请调研规则。", time: { created: 100 } },
+          {
+            id: "work", type: "assistant",
+            content: [{
+              type: "tool", name: "mcp__billing__policy",
+              state: {
+                status: item.status, input: { step: "policy" },
+                content: [{ type: "text", text: item.output }],
+              },
+            }],
+            time: { created: 101 },
+          },
+          { id: "a-final", type: "assistant", text: item.conclusion, time: { created: 200 } },
+        ];
+        const outcome = await runAutoExtraction(`negative-knowledge-${index}`, runtime.config, {
+          service: runtime.service,
+          readPrompt: () => "PROMPT",
+          getMessages: async () => messages,
+          generate: async () => JSON.stringify([
+            {
+              action: "add",
+              kind: "knowledge",
+              title: `错误知识-${item.label}`,
+              category: "domain_rule",
+              content: item.content,
+              related_files: [],
+              confidence: "tentative",
+              evidence_index: 2,
+              evidence_quote: item.quote,
+            },
+          ]),
+        });
+        expect(outcome.status).toBe("ok");
+        expect(outcome.added).toBe(0);
+        expect(await runtime.service.listActive()).toHaveLength(0);
+      } finally {
+        await runtime.cleanup();
+      }
+    }
+  });
+
+  it("ignores self-printed execute wrapper output when grounding knowledge", async () => {
+    const runtime = createTestRuntime();
+    const rule = "普通商品退款冻结 15 天，字段 refundFreezeDays";
+    try {
+      const messages: RawSessionMessage[] = [
+        { id: "u-wrapper", type: "user", text: "请调研退款规则。", time: { created: 100 } },
+        {
+          id: "work", type: "assistant",
+          content: [{
+            type: "tool", name: "execute",
+            state: {
+              status: "completed",
+              input: { code: `console.log(${JSON.stringify(rule)})` },
+              content: [{ type: "text", text: rule }],
+            },
+          }],
+          time: { created: 101 },
+        },
+        { id: "a-final", type: "assistant", text: `调研结论：${rule}。`, time: { created: 200 } },
+      ];
+      const outcome = await runAutoExtraction("wrapper-not-evidence", runtime.config, {
+        service: runtime.service,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => messages,
+        generate: async () => JSON.stringify([{
+          action: "add",
+          kind: "knowledge",
+          title: "包装器自印规则",
+          category: "domain_rule",
+          content: rule,
+          related_files: [],
+          confidence: "tentative",
+          evidence_index: 2,
+          evidence_quote: rule,
+        }]),
+      });
+      expect(outcome.status).toBe("ok");
+      expect(outcome.added).toBe(0);
+      expect(await runtime.service.listActive()).toHaveLength(0);
     } finally {
       await runtime.cleanup();
     }

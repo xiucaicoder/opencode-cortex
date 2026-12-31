@@ -71,6 +71,7 @@ export interface CortexConfig {
   /** Model-facing memory_mutate tool policy. */
   toolMutate: {
     enabled: boolean;
+    autoLearn: boolean;
     verifyEnabled: boolean;
   };
   autoExtract: {
@@ -130,6 +131,7 @@ const DEFAULTS: CortexConfig = {
   },
   toolMutate: {
     enabled: true,
+    autoLearn: false,
     verifyEnabled: false,
   },
   autoExtract: {
@@ -137,7 +139,7 @@ const DEFAULTS: CortexConfig = {
     minNewMessages: 1,
     minInputChars: 30,
     cooldownMinutes: 0,
-    debounceSeconds: 60,
+    debounceSeconds: 3,
     failureCooldownMinutes: 5,
     failureBackoffMinutes: [1, 2, 5],
     verifyEnabled: false,
@@ -341,6 +343,7 @@ export function loadConfig(directory: string): CortexConfig {
     },
     toolMutate: {
       enabled: booleanField(toolMutateRaw, "enabled", DEFAULTS.toolMutate.enabled),
+      autoLearn: booleanField(toolMutateRaw, "autoLearn", DEFAULTS.toolMutate.autoLearn),
       verifyEnabled: booleanField(
         toolMutateRaw,
         "verifyEnabled",

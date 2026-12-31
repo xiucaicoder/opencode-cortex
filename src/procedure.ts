@@ -1,5 +1,5 @@
 import type { RawSessionMessage } from "./extraction.js";
-import { sessionSourceRef } from "./evidence.js";
+import { compatibleEvidence, sessionSourceRef } from "./evidence.js";
 import { MAX_CONTENT_CHARS, type AutoMutation, type MemoryHit } from "./memory-service.js";
 import { redactSecrets } from "./secrets.js";
 import { traceProcedure } from "./trace.js";
@@ -518,10 +518,88 @@ export function reconcileProcedures(items: AutoMutation[], old: MemoryHit[]): Au
 
 // Match locally against the assistant's own words. Never serialize tool output,
 // command arguments, document excerpts or URLs into the extraction request.
-export type ToolSupport = { kind: "operation" | "source"; anchors: string[] };
+export type ToolSupport = {
+  kind: "operation" | "source" | "fact";
+  anchors: string[];
+  /** Bounded local copy of the corroborating output; never serialized or logged. */
+  output?: string;
+  /** Same-turn results that may carry the cited fact; never serialized or logged. */
+  outputs?: string[];
+};
 
 const positive = /(?:已生效|验证通过|成功|已完成|已通过|\b(?:succeeded|successful|verified|passed)\b)/i;
 const negative = /失败|未成功|不成功|未生效|未通过|未完成|待审批|待处理|审批中|未解决|未确认|无法验证|已撤销|待验证|未验证|尚未|回滚|无法确认|\b(?:error|failed|failure|pending|rollback|denied|unsuccessful)\b|\bnot\s+(?:successful|verified|applied)\b/i;
+// The model keeps the judgment. Code only drops hedged text and bounds storage.
+const PROVISIONAL_RE = /可能|猜测|推测|假设|也许|大概|尚未确认|待验证|不确定|[？?]/u;
+const TOOL_FAILED_OUTPUT_RE =
+  /(?:^|\n)\s*(?:执行失败|操作失败|命令失败|命令执行失败|Command failed|Traceback \(most recent call last\):|panic:)/m;
+const SUPPORT_OUTPUT_MAX_CHARS = 8000;
+
+function compactText(text: string) {
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\s，。、；：！？,.!?;:"'“”‘’()（）【】[\]<>《》\-_/\\`~>#*|]+/g, "");
+}
+
+function supportOutput(output: string) {
+  return output.trim().slice(0, SUPPORT_OUTPUT_MAX_CHARS);
+}
+
+/**
+ * A tool-backed knowledge entry needs one verifiable anchor: the cited quote must
+ * appear verbatim in a completed result from the same turn, and the saved rule must
+ * stay within that quote. Everything else is the model's judgment, not a rule list.
+ */
+const FACT_TOKENS_RE = /[A-Za-z_][A-Za-z0-9_.-]{1,48}|\d+(?:\.\d+)?/g;
+const ORDER_PAIR_RE = /([A-Za-z_][A-Za-z0-9_.-]{2,})\s*(早于|晚于|先于|后于|以前|以后|之前|之后|大于|小于|高于|低于|多于|少于|优先于)\s*([A-Za-z_][A-Za-z0-9_.-]{2,})/gu;
+
+function sharedIdentifierCount(text: string, evidence: string) {
+  const found = text.match(/[A-Za-z_][A-Za-z0-9_.-]{3,}/g) ?? [];
+  return new Set(found.filter(token => evidence.includes(token)).map(token => token.toLowerCase())).size;
+}
+
+/** A number must sit next to the same field name in the source, not merely appear somewhere. */
+function factPairsHold(text: string, evidence: string) {
+  const tokens = text.match(FACT_TOKENS_RE) ?? [];
+  const pairs: Array<[string, string]> = [];
+  for (let index = 0; index < tokens.length - 1; index++) {
+    const left = tokens[index]!;
+    const right = tokens[index + 1]!;
+    if (/^\d/.test(left) !== /^\d/.test(right)) pairs.push([left.toLowerCase(), right.toLowerCase()]);
+  }
+  if (pairs.length === 0) return true;
+  const haystack = (evidence.match(FACT_TOKENS_RE) ?? []).map(token => token.toLowerCase());
+  return pairs.every(([left, right]) => haystack.some((token, index) =>
+    token === left && (haystack[index - 1] === right || haystack[index + 1] === right)));
+}
+
+function orderingHolds(text: string, evidence: string) {
+  for (const [, left, word, right] of text.matchAll(ORDER_PAIR_RE)) {
+    if (!new RegExp(`${left}\\s*${word}\\s*${right}`).test(evidence)) return false;
+  }
+  return true;
+}
+
+/**
+ * A tool-backed knowledge entry needs the model's cited sentence to trace back to a
+ * completed result from the same turn. The model decides what matters and how to
+ * phrase it; code only rejects numbers, identifiers, polarity or ordering that
+ * disagree with that result.
+ */
+export function supportsKnowledgeConclusion(support: ToolSupport, quote: string, content: string) {
+  const trimmed = quote.trim();
+  if (compactText(trimmed).length < 6) return false;
+  if (PROVISIONAL_RE.test(trimmed) || PROVISIONAL_RE.test(content)) return false;
+  const outputs = support.outputs ?? (support.output ? [support.output] : []);
+  if (!outputs.length) return false;
+  const evidence = outputs.join("\n");
+  const quoteAnchored = outputs.some(output => compactText(output).includes(compactText(trimmed)));
+  if (!quoteAnchored && sharedIdentifierCount(content, evidence) < 2) return false;
+  return compatibleEvidence(content, evidence) && factPairsHold(content, evidence) &&
+    orderingHolds(content, evidence);
+}
+
 const SOURCE_IDENTIFIER_STOPWORDS = new Set([
   "the", "this", "that", "with", "from", "have", "will", "when", "where", "which",
   "then", "than", "into", "your", "their", "there", "these", "those", "been", "were",
@@ -547,54 +625,66 @@ function sourceIdentifiers(text: string, output: string): string[] {
   return [...found].slice(0, 8);
 }
 
+// A write's own body is never documentary evidence for the rule it changed.
+function mutatingToolName(name: string) {
+  return MUTATING_TOOL_RE.test(name) ||
+    /(?:^|[_:.-])(?:edit|write|update|create|delete|remove|set|change|apply|save|patch|put|post|publish|submit|mutate)(?:[_:.-]|$)/i.test(name);
+}
+
 function supportedByTool(name: string, input: Fields, output: string, data: Fields, text: string): ToolSupport | undefined {
   if (CMD_FAILURE_CI_RE.test(output) || /(?:^|[_.-])memory(?:[_.-]|$)/i.test(name)) return;
-  const source = !MUTATING_TOOL_RE.test(name) &&
-    !/(?:^|[_:.-])(?:edit|write|update|create|delete|remove|set|change|apply|save|patch|put|post|publish|submit|mutate)(?:[_:.-]|$)/i.test(name) &&
+  const mutating = mutatingToolName(name);
+  const source = !mutating &&
     /(?:^|[_.-])(?:read|view|fetch|search|lookup|cat|grep|docs?|page|wiki|get_page|get_doc|query|describe)(?:[_.-]|$)/i.test(name);
   if (source) {
     const anchors = text.split(/[。；;！!?？：\n]/).map(s => s.trim())
       .filter(s => s.length >= 8 && s.length <= 200 && output.includes(s)).slice(0, 4);
-    if (anchors.length) return { kind: "source", anchors };
+    if (anchors.length) return { kind: "source", anchors, output: supportOutput(output) };
     if (!negative.test(text) && !/(?:可能|猜测|推测|尚未确认|待验证|不确定|[？?])/u.test(text)) {
       const identifiers = sourceIdentifiers(text, output);
-      if (identifiers.length >= 2) return { kind: "source", anchors: identifiers };
+      if (identifiers.length >= 2) return { kind: "source", anchors: identifiers, output: supportOutput(output) };
     }
     return;
   }
-  if (!positive.test(text) || negative.test(text) || negative.test(output) ||
-      CMD_FAILURE_RE.test(output) || /^(GET|HEAD)$/i.test(String(input.method))) return;
-  const success = data.success === true || data.affectedRows === 1 || /^(success|succeeded|verified)$/i.test(String(data.status)) ||
-    (!Object.keys(data).length && positive.test(output));
-  if (!success || data.affectedRows === 0 || CMD_ZERO_OR_USAGE_RE.test(output)) return;
-  // A success on some other task must not validate the user's requested action.
-  const context = (Object.keys(data).length
-    ? [name, input.action, input.operation, output].filter(v => typeof v === "string").join(" ")
-    : output).toLowerCase();
-  // A short receipt such as “发布成功” is stronger than a shared system name.
-  const outcome = output.match(/([\p{Script=Han}]{2})成功/u)?.[1];
-  if (outcome && !/操作|执行|处理|请求|返回|调用|提交/.test(outcome)) {
-    if (!text.includes(outcome)) return;
-    return { kind: "operation", anchors: [outcome + "成功"] };
-  }
-  const terms = text.replace(/成功|已完成|验证通过|已生效|操作|执行|结果|已确认|确认|提交|更新|\b(?:success\w*|verified|passed|true|false|status)\b/gi, " ");
-  const anchors = new Set<string>();
-  for (const match of terms.matchAll(/[a-zA-Z_][\w.-]{3,48}|[\p{Script=Han}]{2,}/gu)) {
-    const word = match[0];
-    if (/^[a-zA-Z_]/.test(word)) {
-      if (context.includes(word.toLowerCase())) anchors.add(word);
-    } else {
-      for (let i = 0; i < word.length - 1 && anchors.size < 12; i++) {
-        const pair = word.slice(i, i + 2);
-        if (context.includes(pair)) anchors.add(pair);
+  if (positive.test(text) && !negative.test(text) && !negative.test(output) &&
+      !CMD_FAILURE_RE.test(output) && !/^(GET|HEAD)$/i.test(String(input.method))) {
+    const success = data.success === true || data.affectedRows === 1 || /^(success|succeeded|verified)$/i.test(String(data.status)) ||
+      (!Object.keys(data).length && positive.test(output));
+    if (success && data.affectedRows !== 0 && !CMD_ZERO_OR_USAGE_RE.test(output)) {
+      // A success on some other task must not validate the user's requested action.
+      const context = (Object.keys(data).length
+        ? [name, input.action, input.operation, output].filter(v => typeof v === "string").join(" ")
+        : output).toLowerCase();
+      // A short receipt such as “发布成功” is stronger than a shared system name.
+      const outcome = output.match(/([\p{Script=Han}]{2})成功/u)?.[1];
+      if (outcome && !/操作|执行|处理|请求|返回|调用|提交/.test(outcome)) {
+        if (text.includes(outcome)) return { kind: "operation", anchors: [outcome + "成功"], output: supportOutput(output) };
+      } else {
+        const terms = text.replace(/成功|已完成|验证通过|已生效|操作|执行|结果|已确认|确认|提交|更新|\b(?:success\w*|verified|passed|true|false|status)\b/gi, " ");
+        const anchors = new Set<string>();
+        for (const match of terms.matchAll(/[a-zA-Z_][\w.-]{3,48}|[\p{Script=Han}]{2,}/gu)) {
+          const word = match[0];
+          if (/^[a-zA-Z_]/.test(word)) {
+            if (context.includes(word.toLowerCase())) anchors.add(word);
+          } else {
+            for (let i = 0; i < word.length - 1 && anchors.size < 12; i++) {
+              const pair = word.slice(i, i + 2);
+              if (context.includes(pair)) anchors.add(pair);
+            }
+          }
+          if (anchors.size >= 12) break;
+        }
+        if (anchors.size >= 2 || [...anchors].some(a => a.length >= 4)) {
+          return { kind: "operation", anchors: [...anchors], output: supportOutput(output) };
+        }
       }
     }
-    if (anchors.size >= 12) break;
   }
-  if (anchors.size >= 2 || [...anchors].some(a => a.length >= 4)) return { kind: "operation", anchors: [...anchors] };
+  return;
 }
 
 export function supportsConclusion(support: ToolSupport, quote: string, content: string) {
+  if (support.kind === "fact") return false;
   if (support.kind === "source") return support.anchors.some(a => quote.includes(a) && content.includes(a));
   const shared = support.anchors.filter(a => quote.includes(a) && content.includes(a));
   return positive.test(quote) && !negative.test(quote) &&
@@ -604,28 +694,47 @@ export function supportsConclusion(support: ToolSupport, quote: string, content:
 // Compare values locally. Only field names leave this function, never tool payloads.
 export function readbackEvidence(messages: RawSessionMessage[], patterns: string[], summaries?: Map<string, string[]>, support?: Map<string, ToolSupport>) {
   const recent: SessionPart[] = [];
+  const turnOutputs: string[] = [];
   let conclusionText = "";
   const proofs = new Map<string, string[]>();
   let write: { name: string; input: Fields } | undefined;
   let fields: string[] = [];
   let actions: string[] = [];
   let conclusion: string | undefined;
+  let negativeTurn = false;
   function finish() {
-    for (const last of recent.reverse()) {
-      if (!conclusion || !last.name || !support) break;
-      const output = result(last);
-      const matched = supportedByTool(last.name, object(last.state?.input), output, json(output), conclusionText);
+    let matched: ToolSupport | undefined;
+    let matchedPart: SessionPart | undefined;
+    if (conclusion && support) {
+      // A summary of failure conditions ("校验失败") is still valid research; the
+      // negative-turn guard only blocks operation proofs, not documented facts.
+      for (const last of negativeTurn ? [] : recent.reverse()) {
+        if (!last.name) continue;
+        const output = result(last);
+        matched = supportedByTool(last.name, object(last.state?.input), output, json(output), conclusionText);
+        if (matched) {
+          matchedPart = last;
+          break;
+        }
+      }
+      if (!matched && conclusionText) {
+        // The model's own sentence decides which results to keep. Code only checks
+        // that what it later cites appears verbatim in one of them.
+        const clauses = conclusionText.split(/[。；;！!？?\n：:]/u).map(compactText).filter(s => s.length >= 8);
+        const outputs = turnOutputs.filter(o => clauses.some(c => compactText(o).includes(c))).slice(-4);
+        if (outputs.length) matched = { kind: "fact", anchors: [], outputs };
+      }
       if (matched) {
         support.set(conclusion, matched);
-        const input = object(last.state?.input);
+        const input = matchedPart ? object(matchedPart.state?.input) : {};
         const action = input.action ?? input.operation;
         if (typeof action === "string" && /^[A-Za-z_\p{Script=Han}]{2,24}$/u.test(action) &&
-            conclusionText.includes(action) && !redactSecrets(action, patterns).hits && actions.length && last === recent[0])
+            conclusionText.includes(action) && !redactSecrets(action, patterns).hits && actions.length && matchedPart === recent[0])
           actions[actions.length - 1] += " 操作=" + action;
-        break;
       }
     }
     recent.length = 0;
+    turnOutputs.length = 0;
     if (conclusion && actions.length) summaries?.set(conclusion, actions);
     actions = [];
     if (conclusion && fields.length) proofs.set(conclusion, fields);
@@ -636,10 +745,10 @@ export function readbackEvidence(messages: RawSessionMessage[], patterns: string
   for (const message of messages) {
     if (message.type === "user") finish();
     if (message.type !== "assistant") continue;
-    if (message.error) { fields = []; write = undefined; recent.length = 0; conclusion = undefined; continue; }
+    if (message.error) { fields = []; write = undefined; recent.length = 0; turnOutputs.length = 0; conclusion = undefined; continue; }
     for (const part of Array.isArray(message.content) ? message.content : []) {
       if (part.type !== "tool") continue;
-      if (/^memory_(?:mutate|search)$/.test(part.name ?? "")) continue;
+      if (/^memory_(?:mutate|search)$/.test(part.name ?? "") || part.name === "execute") continue;
       const prior = write;
       write = undefined;
       fields = [];
@@ -649,15 +758,20 @@ export function readbackEvidence(messages: RawSessionMessage[], patterns: string
         !redactSecrets(part.name, patterns).hits ? part.name : "tool";
       if (actions.length === 4) actions.shift();
       actions.push(name + (part.state?.status === "completed" ? ":完成" : ":未完成"));
-      if (part.state?.status !== "completed" || incompleteResult(part.state.metadata)) { recent.length = 0; continue; }
+      if (part.state?.status !== "completed" || incompleteResult(part.state.metadata)) {
+        recent.length = 0;
+        turnOutputs.length = 0;
+        continue;
+      }
       const input = object(part.state.input);
-      if (!Array.isArray(part.state.content)) { recent.length = 0; continue; }
+      if (!Array.isArray(part.state.content)) { recent.length = 0; turnOutputs.length = 0; continue; }
       const output = result(part);
-      if (output.length > 64000) { recent.length = 0; continue; }
+      if (output.length > 64000) { recent.length = 0; turnOutputs.length = 0; continue; }
       const data = json(output);
       if (data.error || data.isError || data.pending || data.success === false ||
           /failed|pending|error|rollback/i.test(String(data.status ?? ""))) {
         recent.length = 0;
+        turnOutputs.length = 0;
         actions[actions.length - 1] = name + ":失败";
         continue;
       }
@@ -666,6 +780,12 @@ export function readbackEvidence(messages: RawSessionMessage[], patterns: string
       if (negative.test(output) || CMD_FAILURE_CI_RE.test(output)) recent.length = 0;
       recent.push(part);
       if (recent.length > 4) recent.shift();
+      if (CMD_FAILURE_CI_RE.test(output) || TOOL_FAILED_OUTPUT_RE.test(output)) {
+        turnOutputs.length = 0;
+      } else if (!mutatingToolName(part.name)) {
+        turnOutputs.push(supportOutput(output));
+        if (turnOutputs.length > 32) turnOutputs.shift();
+      }
       const params = Object.keys(input).filter(k => /^[a-zA-Z_][a-zA-Z_]{1,23}$/.test(k) &&
         !/secret|auth|token|pass|key|cookie|credential/i.test(k) && !redactSecrets(k, patterns).hits).slice(0, 3);
       const method = typeof input.method === "string" && /^(GET|PUT|POST|PATCH|DELETE)$/i.test(input.method) ? input.method : "";
@@ -696,7 +816,8 @@ export function readbackEvidence(messages: RawSessionMessage[], patterns: string
       ? message.content.filter(p => p.type === "text").map(p => p.text).join(" ") : message.text;
     if (text?.trim()) {
       conclusionText = text;
-      conclusion = NEGATIVE_TEXT_RE.test(text) ? undefined : message.id;
+      negativeTurn = NEGATIVE_TEXT_RE.test(text);
+      conclusion = message.id;
     }
   }
   finish();

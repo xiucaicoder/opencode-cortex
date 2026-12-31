@@ -45,6 +45,8 @@ async function merge(source: Database, tx: Transaction, key: string) {
     row.project_name = name;
     const script = meta.get("script." + old);
     if (script) await set("script." + id, script);
+    const snapshot = meta.get("source." + old);
+    if (snapshot) await set("source." + id, snapshot);
     row.kind = script ? "script" : row.kind ?? (row.category === "pitfall" || String(row.title).startsWith("【经验】") ? "experience" : "knowledge");
   }
   await copyRows(tx, "memories", rows);

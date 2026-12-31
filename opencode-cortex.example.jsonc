@@ -68,6 +68,8 @@
   // 主模型 memory_mutate 兜底工具策略（默认轻量直写，关闭同步二次核验）
   "toolMutate": {
     "enabled": true,
+    // 默认只在用户明确要求时写入。设为 true 恢复主模型主动学习提示与 learn。
+    "autoLearn": false,
     "verifyEnabled": false
   },
 
@@ -81,7 +83,7 @@
     // 同一会话两次成功提取的最小间隔（分钟），0 表示由 debounceSeconds 控制
     "cooldownMinutes": 0,
     // 会话空闲防抖秒数；期间有新消息会自动取消，避免与主对话抢 GPU
-    "debounceSeconds": 60,
+    "debounceSeconds": 3,
     // 失败后递增退避（分钟），按连续失败次数依次取 1 / 2 / 5 分钟
     "failureBackoffMinutes": [1, 2, 5],
     // 默认关闭二次 LLM 核验（单次提取 + 本地向量/数字护栏）

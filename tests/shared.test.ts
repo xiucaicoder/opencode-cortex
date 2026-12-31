@@ -76,6 +76,9 @@ for (const encrypted of [false, true]) test("legacy merge preserves colliding ID
       await old.service.importRecord({ ...entry, id: "12345678" });
       await old.service.mutate({ ...entry, action: "update", id: "12345678", version: 1, title: name }, "human");
       await old.store.setMeta("script.12345678", JSON.stringify({ path: name + ".py", code: "print(1)" }));
+      await old.store.setMeta("source.12345678", JSON.stringify({
+        messages: [{ id: "1", role: "user", text: name }], truncated: false,
+      }));
       await old.store.recordRecalls(["12345678"]);
       await old.service.setOverview(name);
       await old.store.enqueue({ ...job, token: name });
@@ -90,6 +93,7 @@ for (const encrypted of [false, true]) test("legacy merge preserves colliding ID
     for (const m of rows) {
       expect(m.project_name).toBe(m.title);
       expect((await service.script(m.id)).path).toBe(m.title + ".py");
+      expect((await service.getSourceSnapshot(m.id))?.messages[0]?.text).toBe(m.title);
       expect((await service.listHistory(m.id))[0]?.title).toBe(entry.title);
       expect((await service.getRecallStats()).get(m.id)?.recallCount).toBe(1);
     }

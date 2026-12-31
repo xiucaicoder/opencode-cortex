@@ -57,6 +57,15 @@ test("unsupported correction records a non-blocking conflict and never overwrite
   expect(await r.store.listConflictSummaries()).toMatchObject([{id:"a",blocksRecall:false}]);
 });
 
+test("a complete local user correction needs no host session", async () => {
+  const { b } = await seed(undefined, { source_ref: "local:user" });
+  await r.store.setMeta("source.b", JSON.stringify({
+    messages: [{ id: "1", role: "user", text: "更正：" + b.content }], truncated: false,
+  }));
+  await run("conflict");
+  expect(await r.store.listActive()).toMatchObject([{ id: "b", content: b.content }]);
+});
+
 for (const patch of [{source:"manual"}, {source:"import"}, {review_note:"tentative"}] as const) {
   test("excludes " + JSON.stringify(patch), async () => {
     await seed("订单提交时扣减库存", patch);

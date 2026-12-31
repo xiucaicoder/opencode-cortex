@@ -17,13 +17,13 @@ describe("seamless memory defaults and config", () => {
       expect(cfg.opencodeVariant).toBeUndefined();
       expect(cfg.embeddingOffline).toBe(false);
       expect(cfg.autoExtract.verifyEnabled).toBe(false);
-      expect(cfg.autoExtract.debounceSeconds).toBe(60);
+      expect(cfg.autoExtract.debounceSeconds).toBe(3);
       expect(cfg.autoExtract.cooldownMinutes).toBe(0);
       expect(cfg.autoExtract.minInputChars).toBe(30);
       expect(cfg.autoExtract.failureBackoffMinutes).toEqual([1, 2, 5]);
       expect(cfg.autoRecall).toEqual({ enabled: true, maxItems: 3, minScore: 0.48, maxChars: 2400 });
       expect(cfg.tentative).toEqual({ enabled: true, ttlDays: 14, scorePenalty: 0.85 });
-      expect(cfg.toolMutate).toEqual({ enabled: true, verifyEnabled: false });
+      expect(cfg.toolMutate).toEqual({ enabled: true, autoLearn: false, verifyEnabled: false });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -669,6 +669,6 @@ it("grounds an assistant summary of a pasted interface doc as tentative without 
     const [saved] = await runtime.service.listActive();
     expect(saved?.tentative).toBe(true);
     expect(saved?.content).toBe(content);
-    expect(saved?.source_ref).toBe("opencode-session:doc-summary/message:u-doc");
+    expect(saved?.source_ref).toBe("local:user");
   } finally { await runtime.cleanup(); }
 });

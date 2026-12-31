@@ -8,8 +8,8 @@ import {
   type MutateInput,
   type MutateResult,
 } from "./memory-service.js";
-import { compatibleEvidence, parseSessionSourceRef, sessionSourceRef, type VerifyEvidence } from "./evidence.js";
-import { toExtractMessages, type ExtractMessage, type RawSessionMessage } from "./extraction.js";
+import { compatibleEvidence, parseSessionSourceRef, type VerifyEvidence } from "./evidence.js";
+import { buildSourceSnapshot, SOURCE_SNAPSHOT_MAX_CHARS, toExtractMessages, type RawSessionMessage } from "./extraction.js";
 import { log } from "./logger.js";
 import { redactSecrets } from "./secrets.js";
 
@@ -21,6 +21,7 @@ interface ToolWriteDeps {
   onLearn?: (session: string, entry: Snapshot) => void;
   mutateEnabled?: boolean;
   verifyMutate?: boolean;
+  receipts?: ToolReceipts;
 }
 
 const SEARCH_INPUT = {
@@ -29,7 +30,7 @@ const SEARCH_INPUT = {
     script_id: { type: "string", description: "按记忆 ID 读取脚本快照，仅返回数据，不执行代码。与 query / source_id 三选一。" },
     source_id: {
       type: "string",
-      description: "按记忆 ID 读取该记忆来源会话的原始完整对话（经脱敏，用于查看被摘要压缩的完整接口文档或细节）。与 query / script_id 三选一。",
+      description: "按记忆 ID 读取库内脱敏原文片段，可能截断。与 query / script_id 三选一。",
     },
     query: {
       type: "string",
@@ -84,7 +85,8 @@ const mutationSchema = (enabled: boolean) => ({
     },
     evidence_quote: {
       type: "string",
-      description: "learn 必填。引用本轮用户陈述或已完成工具结果原文；脚本引用成功运行输出中的短句。严格模式仅允许用户原话。",
+      description: (enabled ? "learn 必填，引用本轮用户陈述或已完成工具结果原文。" : "") +
+        "手动保存先前结论时可引用上一条回答的关键原句。严格模式仅允许当前用户原话。",
     },
   },
   required: ["action"],
@@ -115,8 +117,6 @@ function logToolError(tool: string, error: unknown): void {
   });
 }
 
-const SOURCE_READ_MAX_CHARS = 12000;
-
 async function readMemorySource(
   sourceID: string,
   service: MemoryService,
@@ -127,11 +127,12 @@ async function readMemorySource(
   if (!item) throw new MemoryError("not_found", `记忆 ${sourceID} 不存在或已归档`, { id: sourceID });
   const base = { id: item.id, title: item.title, content: item.content };
   const parsed = parseSessionSourceRef(item.source_ref);
-  let selected: Array<{ id: string; role: string; text: string }> = [];
-  let via: "context" | "snapshot" = "context";
-  let snapshotTruncated = false;
+  const snapshot = await service.getSourceSnapshot(item.id);
+  const selected = snapshot?.messages ?? [];
+  const via = selected.length ? "snapshot" : "context";
   let sessionUnavailable = false;
-  if (parsed) {
+  // Legacy records may predate local snapshots. New knowledge never needs the host.
+  if (!selected.length && parsed) {
     try {
       const messages = toExtractMessages(await deps.getMessages(parsed.sessionID));
       const index = messages.findIndex((message) => message.id === parsed.messageID);
@@ -151,23 +152,12 @@ async function readMemorySource(
       sessionUnavailable = true;
     }
   }
-  // Pre-compaction or deleted sessions drop out of session.context(); fall back to the
-  // bounded, redacted snapshot saved beside the memory when the turn held extra detail.
-  if (selected.length === 0) {
-    const snapshot = await service.getSourceSnapshot(item.id);
-    if (snapshot && snapshot.messages.length > 0) {
-      selected = snapshot.messages;
-      snapshotTruncated = snapshot.truncated;
-      via = "snapshot";
-      sessionUnavailable = false;
-    }
-  }
   if (selected.length === 0) {
     if (!parsed) {
       log("memory source read", {
         source_id: item.id, hit: false, original_available: false, chars: 0, ms: Date.now() - started,
       });
-      return { ...base, original_available: false, note: "该记忆无原始会话引用，以上为当前完整正文" };
+      return { ...base, original_available: false, note: "未另存原文，以上为当前完整正文" };
     }
     const reason = sessionUnavailable ? "session_unavailable" : "message_missing";
     log("memory source read", {
@@ -180,8 +170,8 @@ async function readMemorySource(
       note: sessionUnavailable ? "来源会话不可用，以上为当前完整正文" : "未在来源会话中找到原始消息，以上为当前完整正文",
     };
   }
-  let remaining = SOURCE_READ_MAX_CHARS;
-  let truncated = snapshotTruncated;
+  let remaining = SOURCE_SNAPSHOT_MAX_CHARS;
+  let truncated = snapshot?.truncated ?? false;
   let chars = 0;
   const out: Array<{ id: string; role: string; text: string }> = [];
   for (const [position, message] of selected.entries()) {
@@ -211,8 +201,8 @@ async function readMemorySource(
 }
 
 export async function registerMemoryTools(ctx: Context, service: MemoryService, deps: ToolWriteDeps): Promise<void> {
-  const receipts = new ToolReceipts();
-  if (service.learningEnabled && !deps.verifyMutate && deps.mutateEnabled !== false) {
+  const receipts = deps.receipts ?? new ToolReceipts();
+  if (service.backgroundLearningEnabled && !deps.verifyMutate) {
     await ctx.tool.hook?.("execute.after", async event => {
       // codemode is supplied by newer hosts, absent in older SDK typings.
       if (!("codemode" in event) || event.codemode !== true) return;
@@ -228,7 +218,7 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
       name: "memory_search",
       options: { codemode: true, pinned: true },
       description:
-        "跨项目检索，当前项目优先。先核对来源项目及适用环境。可查找业务规则、架构决策、数据约束、踩坑记录和可复用脚本。写新脚本前先搜索已有脚本，命中后用 script_id 读取快照。" + SCRIPT_REUSE + "在修改业务逻辑、数据结构或状态流转之前，必须先调用本工具确认既有约束，避免只按代码字面实现而违反业务规则。仅返回可用的 active 条目；需要修改或归档时，使用返回的 id 和 version。",
+        "跨项目检索，当前项目优先。先核对来源项目及适用环境。可查找业务规则、架构决策、数据约束、踩坑记录和可复用脚本。写新脚本前先搜索已有脚本，命中后用 script_id 读取快照。" + SCRIPT_REUSE + "在修改业务逻辑、数据结构或状态流转之前，必须先调用本工具确认既有约束，避免只按代码字面实现而违反业务规则。仅返回可用的 active 条目。带 original=true 的条目另存有脱敏原文，摘要缺少所需细节时先用 memory_search(source_id=记忆ID) 展开，不要直接说没有。需要修改或归档时，使用返回的 id 和 version。",
       input: SEARCH_INPUT as unknown as never,
       execute: async (args: { script_id?: string; source_id?: string; query?: string; limit?: number; related_file?: string }, context) => {
         const started = Date.now();
@@ -285,6 +275,20 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
             .findLast((message) => message.role === "user");
           const quote = typeof args.evidence_quote === "string" ? args.evidence_quote.trim() : "";
           const evidence = user ? redactSecrets(user.text, deps.blockedPatterns).text : "";
+          const prior = user && messages[messages.indexOf(user) - 1];
+          const previousAnswer = prior?.role === "assistant" ? prior : undefined;
+          if (!user || !evidence) throw new MemoryError("unverified_evidence", "缺少本轮用户请求");
+          // The explicit path is privileged (manual records are protected). Never take
+          // authorization from assistant text, tool output or a previous user turn.
+          if (!strictVerify) {
+            const target = /记忆|记住|记下|记一下|memory_mutate|\b(?:memor(?:y|ies|ize)|remember|forget)\b/iu;
+            const request = action === "add" ? /记住|记下|记一下|写入|存入|加到|加入|添加|新增|保存|记录|存到|存为|收录|\b(?:add|save|store|memorize|remember)\b/iu
+              : action === "update" ? /更[新正]|修改|修正|改为|改成|替换|\b(?:edit|update|change|correct)\b/iu
+              : /删除|归档|移除|忘掉|忘记|\b(?:archive|delete|remove|forget)\b/iu;
+            if (!target.test(evidence) || !request.test(evidence) ||
+                /(?:不要|不许|禁止|无需|别|不用).{0,12}(?:记住|记下|记忆|写入|保存|归档|删除|修改)|\b(?:don't|do not|never)\s+(?:remember|save|store|update|delete|archive|forget)\b/iu.test(evidence))
+              throw new MemoryError("unverified_evidence", "请用户明确要求本次记忆操作");
+          }
 
           if (strictVerify) {
             if (!user || !quote || quote.includes("[REDACTED]") || !evidence.includes(quote) ||
@@ -292,7 +296,8 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
               throw new MemoryError("unverified_evidence", "当前开发者消息没有可核实的证据");
             }
           } else if (quote) {
-            if (quote.includes("[REDACTED]") || (content && !compatibleEvidence(content, quote))) {
+            if (quote.includes("[REDACTED]") || (!evidence.includes(quote) && !previousAnswer?.text.includes(quote)) ||
+                (content && !compatibleEvidence(content, quote))) {
               throw new MemoryError("unverified_evidence", "提供的引文含脱敏占位或与正文数值/否定方向矛盾");
             }
           }
@@ -334,15 +339,16 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
             });
           }
 
-          const sourceRef = user
-            ? sessionSourceRef(context.sessionID, user.id)
-            : sessionSourceRef(context.sessionID, context.messageID || "manual");
+          const anchor = !strictVerify && previousAnswer && !evidence.includes(quote || content || "") &&
+            previousAnswer.text.includes(quote || content || "") ? previousAnswer : user;
+          const source = action !== "delete" && content && (anchor !== user || quote || evidence.length > content.length)
+            ? buildSourceSnapshot(messages, anchor.id, content, deps.blockedPatterns, undefined, quote) : undefined;
           const result: MutateResult = await service.mutateVerified({
             action, id, version, title, category, content, related_files,
-            source_ref: sourceRef,
+            source_ref: `local:${anchor.role}`,
             evidence_at: user?.created || Date.now(),
             ...(comparisons !== undefined ? { comparisons } : {}),
-          });
+          }, source);
           deps.onWrite();
           return { content: JSON.stringify(result) };
         } catch (error) {
