@@ -171,7 +171,7 @@ test("sidebar history item inspection supports direct archive and unarchive via 
       prompt: async () => undefined,
     };
     expect(await inspectHistoryItem(closeOnly as never, call, item)).toBe(false);
-    expect(confirms[0]?.label?.confirm).toBe("管理 / 归档");
+    expect(confirms[0]?.label?.confirm).toBe("管理");
     expect((await r.store.getById(created.id))?.status).toBe("active");
 
     // 2. User opens management and archives the recalled memory
@@ -196,7 +196,7 @@ test("sidebar history item inspection supports direct archive and unarchive via 
       prompt: async () => undefined,
     };
     expect(await inspectHistoryItem(restoreDialog as never, call, item)).toBe(true);
-    expect(archivedLabel).toBe("管理（已归档）");
+    expect(archivedLabel).toBe("管理");
     expect((await r.store.getById(created.id))?.status).toBe("active");
 
     // 4. Missing record falls back to read-only alert

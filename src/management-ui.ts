@@ -89,7 +89,7 @@ export async function inspectHistoryItem(
   const manage = await dialog.confirm({
     title: displayTitle(live),
     message: body,
-    label: { confirm: live.status === "archived" ? "管理（已归档）" : "管理 / 归档", cancel: "关闭" },
+    label: { confirm: "管理", cancel: "关闭" },
   });
   if (!manage) return false;
   await inspect(dialog, call, live);
