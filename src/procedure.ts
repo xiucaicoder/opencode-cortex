@@ -522,14 +522,44 @@ export type ToolSupport = { kind: "operation" | "source"; anchors: string[] };
 
 const positive = /(?:已生效|验证通过|成功|已完成|已通过|\b(?:succeeded|successful|verified|passed)\b)/i;
 const negative = /失败|未成功|不成功|未生效|未通过|未完成|待审批|待处理|审批中|未解决|未确认|无法验证|已撤销|待验证|未验证|尚未|回滚|无法确认|\b(?:error|failed|failure|pending|rollback|denied|unsuccessful)\b|\bnot\s+(?:successful|verified|applied)\b/i;
+const SOURCE_IDENTIFIER_STOPWORDS = new Set([
+  "the", "this", "that", "with", "from", "have", "will", "when", "where", "which",
+  "then", "than", "into", "your", "their", "there", "these", "those", "been", "were",
+  "what", "also", "only", "more", "most", "some", "such", "each", "other", "used",
+  "using", "about", "after", "before", "should", "must", "could", "would", "true", "false",
+  "null", "none", "note", "page", "body", "data", "text", "json",
+]);
+
+// Match technical identifiers shared by the assistant conclusion and read-only tool
+// output without ever leaving this function.
+function sourceIdentifiers(text: string, output: string): string[] {
+  const found = new Set<string>();
+  for (const match of text.matchAll(/\/[A-Za-z0-9_./:-]{3,}/g)) {
+    if (output.includes(match[0])) found.add(match[0]);
+  }
+  for (const pattern of [/\b[A-Z][A-Z0-9_]{3,}\b/g, /\b[a-zA-Z_][a-zA-Z0-9_.-]{3,}\b/g]) {
+    for (const match of text.matchAll(pattern)) {
+      const value = match[0];
+      if (value.length < 4 || SOURCE_IDENTIFIER_STOPWORDS.has(value.toLowerCase())) continue;
+      if (output.includes(value)) found.add(value);
+    }
+  }
+  return [...found].slice(0, 8);
+}
 
 function supportedByTool(name: string, input: Fields, output: string, data: Fields, text: string): ToolSupport | undefined {
   if (CMD_FAILURE_CI_RE.test(output) || /(?:^|[_.-])memory(?:[_.-]|$)/i.test(name)) return;
-  const source = /(?:^|[_.-])(?:read|view|fetch|search|lookup|cat|grep|docs?)(?:[_.-]|$)/i.test(name);
+  const source = !MUTATING_TOOL_RE.test(name) &&
+    !/(?:^|[_:.-])(?:edit|write|update|create|delete|remove|set|change|apply|save|patch|put|post|publish|submit|mutate)(?:[_:.-]|$)/i.test(name) &&
+    /(?:^|[_.-])(?:read|view|fetch|search|lookup|cat|grep|docs?|page|wiki|get_page|get_doc|query|describe)(?:[_.-]|$)/i.test(name);
   if (source) {
     const anchors = text.split(/[。；;！!?？：\n]/).map(s => s.trim())
       .filter(s => s.length >= 8 && s.length <= 200 && output.includes(s)).slice(0, 4);
     if (anchors.length) return { kind: "source", anchors };
+    if (!negative.test(text) && !/(?:可能|猜测|推测|尚未确认|待验证|不确定|[？?])/u.test(text)) {
+      const identifiers = sourceIdentifiers(text, output);
+      if (identifiers.length >= 2) return { kind: "source", anchors: identifiers };
+    }
     return;
   }
   if (!positive.test(text) || negative.test(text) || negative.test(output) ||

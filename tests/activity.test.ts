@@ -52,6 +52,19 @@ test("only matching scoped readbacks ground an unconfirmed pitfall, never raw to
   } finally { await runtime.cleanup(); }
 });
 
+test("downgrades a confirmed assistant summary with verified readback to tentative", async () => {
+  const runtime = createTestRuntime();
+  try {
+    const outcome = await runAutoExtraction("case-confirmed", runtime.config, {
+      service: runtime.service, readPrompt: () => "test", getMessages: async () => turn(true),
+      generate: async () => JSON.stringify([{ action: "add", category: "pitfall", title: "预览环境", content: quote,
+        evidence_index: 2, evidence_quote: quote, confidence: "confirmed" }]),
+    });
+    expect(outcome).toMatchObject({ status: "ok", added: 1 });
+    expect((await runtime.service.listActive())[0]?.tentative).toBe(true);
+  } finally { await runtime.cleanup(); }
+});
+
 test("a new turn or later failed tool invalidates the readback", () => {
   const messages = turn();
   messages[1]!.content!.push(tool("change", scope, { success: false }));

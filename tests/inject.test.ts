@@ -125,6 +125,48 @@ describe("memory context injection", () => {
     expect(buildInjectionText("", [])).toBe("");
   });
 
+  it("keeps the latest 30 of 200 memories in a separate recent section", async () => {
+    const runtime = createTestRuntime();
+    try {
+      await runtime.service.ready();
+      const id = (index: number) => index.toString(16).padStart(8, "0");
+      for (let i = 0; i < 200; i++) {
+        await runtime.store.insert(
+          {
+            id: id(i), title: `规则${i}`, category: "domain_rule", content: `规则内容${i}`,
+            related_files: [], source: "import", source_ref: null, status: "active", review_note: null,
+            version: 1, created_at: i + 1, updated_at: i === 5 ? 100_000 : (i >= 170 ? 10_000 + i : i + 1),
+          },
+          await runtime.embedder.embed(`规则${i}`)
+        );
+      }
+      const titles = await runtime.service.listTitles(150);
+      expect(titles).toHaveLength(150);
+      const recent = titles.filter((entry) => entry.recent === true);
+      const historical = titles.filter((entry) => entry.recent !== true);
+      expect(recent).toHaveLength(30);
+      expect(historical).toHaveLength(120);
+      expect(recent[0]?.id).toBe(id(5));
+      expect(recent.slice(1).map((entry) => entry.id)).toEqual(
+        Array.from({ length: 29 }, (_, index) => id(199 - index))
+      );
+      expect(historical[0]?.id).toBe(id(0));
+      expect(historical.some((entry) => recent.some((r) => r.id === entry.id))).toBe(false);
+      expect(titles.map((entry) => entry.id)).toEqual([...historical.map((entry) => entry.id), ...recent.map((entry) => entry.id)]);
+
+      const text = buildInjectionText("", titles);
+      expect(text).toContain("## 记忆目录");
+      expect(text).toContain("## 近期记忆（最近更新）");
+      expect(text.indexOf("## 近期记忆（最近更新）")).toBeGreaterThan(text.indexOf("## 记忆目录"));
+      const recentSection = text.split("## 近期记忆（最近更新）\n")[1]!;
+      expect(recentSection).toContain(`[${id(199)}] [domain_rule] [近期] 规则199`);
+      expect(recentSection).toContain(`[${id(5)}] [domain_rule] [近期] 规则5`);
+      expect(text.split("## 记忆目录\n")[1]!.split("## 近期记忆")[0]).not.toContain(`[${id(199)}]`);
+    } finally {
+      await runtime.cleanup();
+    }
+  });
+
   it("caches once per session and reloads after clear", async () => {
     let loads = 0;
     const cache = new InjectionCache(async () => {

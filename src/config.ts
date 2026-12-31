@@ -121,7 +121,7 @@ const DEFAULTS: CortexConfig = {
     enabled: true,
     maxItems: 3,
     minScore: 0.48,
-    maxChars: 1200,
+    maxChars: 2400,
   },
   tentative: {
     enabled: true,

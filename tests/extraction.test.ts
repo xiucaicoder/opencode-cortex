@@ -845,7 +845,7 @@ describe("auto extraction", () => {
     }
   });
 
-  it("skips instead of reprocessing when the watermark is lost without an anchor", async () => {
+  it("resumes after compaction when a partial batch has a time watermark", async () => {
     const runtime = createTestRuntime();
     try {
       const config = {
@@ -871,11 +871,14 @@ describe("auto extraction", () => {
       const state = await runtime.service.getSessionState("s1");
       expect(state.last_extracted_message_id).toBe("m1");
       expect(state.last_extracted_at).toBeNull();
+      expect(state.watermark_at).toBe(1);
 
-      // Compaction removed m1 and no committed timestamp exists to anchor on.
+      // Compaction removed m1; watermark_at resumes safely from m2 without reprocessing m1.
+      let prompt = "";
       const after = await runAutoExtraction("s1", config, {
         service: runtime.service,
-        generate: async () => {
+        generate: async (value) => {
+          prompt = value;
           calls++;
           return "[]";
         },
@@ -886,8 +889,107 @@ describe("auto extraction", () => {
         ],
         now: () => 1_000_001,
       });
-      expect(after).toMatchObject({ status: "skipped", reason: "watermark_lost" });
+      expect(after.status).toBe("ok");
+      expect(calls).toBe(2);
+      expect(prompt).toContain("只有取消成功的订单才回补库存");
+      expect((await runtime.service.getSessionState("s1")).last_extracted_message_id).toBe("m2");
+    } finally {
+      await runtime.cleanup();
+    }
+  });
+
+  it("advances the watermark on assistant-only no_user_text skips and resumes after compaction", async () => {
+    const runtime = createTestRuntime();
+    try {
+      const config = {
+        ...runtime.config,
+        autoExtract: { ...runtime.config.autoExtract, maxMessages: 1, minInputChars: 1, cooldownMinutes: 0 },
+      };
+      const first = await runAutoExtraction("s-skip", config, {
+        service: runtime.service,
+        generate: async () => "[]",
+        verify,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => [
+          { id: "a1", type: "assistant", text: "助手先解释一段很长的背景。", time: { created: 10 } },
+          { id: "u2", type: "user", text: "只有取消成功的订单才回补库存", time: { created: 20 } },
+        ],
+        now: () => 1_000_000,
+      });
+      expect(first).toMatchObject({ status: "skipped", reason: "no_user_text", hasMore: true });
+      expect((await runtime.service.getSessionState("s-skip")).watermark_at).toBe(10);
+      let prompt = "";
+      const second = await runAutoExtraction("s-skip", config, {
+        service: runtime.service,
+        generate: async (value) => {
+          prompt = value;
+          return "[]";
+        },
+        verify,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => [
+          { id: "u2", type: "user", text: "只有取消成功的订单才回补库存", time: { created: 20 } },
+        ],
+        now: () => 1_000_001,
+      });
+      expect(second.status).toBe("ok");
+      expect(prompt).toContain("只有取消成功的订单才回补库存");
+      expect(prompt).not.toContain("助手先解释");
+      expect((await runtime.service.getSessionState("s-skip")).last_extracted_message_id).toBe("u2");
+    } finally {
+      await runtime.cleanup();
+    }
+  });
+
+  it("reanchors a legacy unanchored lost watermark once without reprocessing history", async () => {
+    const runtime = createTestRuntime();
+    try {
+      const config = {
+        ...runtime.config,
+        autoExtract: { ...runtime.config.autoExtract, maxMessages: 1, minInputChars: 1, cooldownMinutes: 0 },
+      };
+      await runtime.service.setSessionState("legacy-lost", "gone", null, null);
+      let calls = 0;
+      const first = await runAutoExtraction("legacy-lost", config, {
+        service: runtime.service,
+        generate: async () => {
+          calls++;
+          return "[]";
+        },
+        verify,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => [
+          { id: "m2", type: "user", text: "旧的已处理内容但压缩后仅剩它", time: { created: 2 } },
+        ],
+        now: () => 1_000_000,
+      });
+      expect(first).toMatchObject({ status: "skipped", reason: "watermark_lost" });
+      expect(calls).toBe(0);
+      const state = await runtime.service.getSessionState("legacy-lost");
+      expect(state.last_extracted_message_id).toBe("m2");
+      expect(state.last_extracted_at).toBeNull();
+      expect(state.watermark_at).toBe(2);
+
+      let prompt = "";
+      const second = await runAutoExtraction("legacy-lost", config, {
+        service: runtime.service,
+        generate: async (value) => {
+          prompt = value;
+          calls++;
+          return "[]";
+        },
+        verify,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => [
+          { id: "m2", type: "user", text: "旧的已处理内容但压缩后仅剩它", time: { created: 2 } },
+          { id: "m3", type: "user", text: "新的规则：库存按仓库隔离", time: { created: 3 } },
+        ],
+        now: () => 1_000_001,
+      });
+      expect(second.status).toBe("ok");
       expect(calls).toBe(1);
+      expect(prompt).toContain("新的规则：库存按仓库隔离");
+      expect(prompt).not.toContain("旧的已处理内容");
     } finally {
       await runtime.cleanup();
     }
@@ -965,14 +1067,65 @@ describe("auto extraction", () => {
       const db = await connect(runtime.dbPath, { experimental: ["encryption"] });
       try {
         await db.exec("ALTER TABLE session_state DROP COLUMN last_extracted_offset");
+        await db.exec("ALTER TABLE session_state DROP COLUMN watermark_at");
       } finally {
         await db.close();
       }
       const state = await second.service.getSessionState("legacy");
       expect(state.last_extracted_message_id).toBe("m2");
       expect(state.last_extracted_offset).toBe(0);
+      expect(state.watermark_at).toBeNull();
     } finally {
       await second.service.close();
+      await runtime.cleanup();
+    }
+  });
+
+  it("extracts assistant summary of a pasted API doc even when intro and reply end with polite questions", async () => {
+    const runtime = createTestRuntime();
+    try {
+      const dialog: RawSessionMessage[] = [
+        {
+          id: "u1",
+          type: "user",
+          text: "帮我看下这个创单接口文档有没有问题？\nPOST /api/v2/mall/order/create\nHeader: X-Mall-Channel\n必填字段：skuId, quantity, couponCode, idempotencyKey\n库存预扣超时 15 分钟自动释放，锁库存失败返回 ERR_STOCK_LOCK_4009",
+          time: { created: 100 },
+        },
+        {
+          id: "a1",
+          type: "assistant",
+          text: "明白，已了解商城创单接口 POST /api/v2/mall/order/create（必填 skuId、quantity、couponCode、idempotencyKey，Header X-Mall-Channel，库存超时 15 分钟释放，锁库存错误码 ERR_STOCK_LOCK_4009）。需要我帮你生成调用代码吗？",
+          time: { created: 101 },
+        },
+      ];
+      const outcome = await runAutoExtraction("polite-q-api-doc", runtime.config, {
+        service: runtime.service,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => dialog,
+        generate: async () =>
+          JSON.stringify([
+            {
+              action: "add",
+              title: "商城创单接口契约",
+              kind: "knowledge",
+              category: "domain_rule",
+              content:
+                "商城创单接口 POST /api/v2/mall/order/create，Header X-Mall-Channel，必填 skuId、quantity、couponCode、idempotencyKey，库存预扣超时 15 分钟释放，锁库存错误码 ERR_STOCK_LOCK_4009。",
+              related_files: [],
+              confidence: "confirmed",
+              evidence_index: 2,
+              evidence_quote:
+                "商城创单接口 POST /api/v2/mall/order/create（必填 skuId、quantity、couponCode、idempotencyKey，Header X-Mall-Channel，库存超时 15 分钟释放，锁库存错误码 ERR_STOCK_LOCK_4009）",
+            },
+          ]),
+      });
+      expect(outcome.status).toBe("ok");
+      expect(outcome.added).toBe(1);
+      expect(outcome.rejected?.not_adopted).toBeUndefined();
+      const active = await runtime.service.listActive();
+      expect(active).toHaveLength(1);
+      expect(active[0]!.tentative).toBe(true);
+    } finally {
       await runtime.cleanup();
     }
   });

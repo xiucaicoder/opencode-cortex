@@ -22,7 +22,7 @@ test("native management uses the existing connection, protects versions and reta
     expect((await call("history", { id })).value).toHaveLength(3);
     expect((await call("restore", { id, version: 4, revision: 1 })).error).toBeUndefined();
     expect((await r.store.getById(id))?.content).toBe(entry.content);
-    expect((await call("add", { ...entry, content: "x".repeat(401) })).error).toBeTruthy();
+    expect((await call("add", { ...entry, content: "x".repeat(801) })).error).toBeTruthy();
     expect((await call("unknown")).error).toBeTruthy();
   } finally { await r.cleanup(); }
 });

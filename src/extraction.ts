@@ -302,6 +302,29 @@ export function parseExtractionItems(
 
 const ADOPTION_VETO_RE =
   /不对|错了|不是(?:这个|这样|原因)|没确认|未确认|不确定|尚未确认|待确认|待验证|但是|不过|再看|再查|其他原因|可能|暂缓|先别|别改|不要/u;
+const FOLLOWUP_VETO_RE = /没生效|未生效|失败|回滚|错误|没解决|不行|不正确|没成功/;
+const UNCERTAIN_CONCLUSION_RE = /可能|猜测|推测|尚未确认|待验证|[？?]/u;
+
+function highSignalIdentifiers(text: string): string[] {
+  const found = new Set<string>();
+  const patterns = [
+    /\/[A-Za-z0-9_./:-]{3,}/g,
+    /\b[A-Z][A-Z0-9_]{3,}\b/g,
+    /\b[a-zA-Z_][a-zA-Z0-9_.-]{3,}\b/g,
+    /\b[A-Za-z_][A-Za-z0-9_.-]*\d[A-Za-z0-9_.-]*/g,
+    /\d+(?:\.\d+)?\s?(?:ms|sec|seconds?|分钟|小时|天|日|元|条|次|个|%|字节|KB|MB|GB)/gi,
+  ];
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern)) {
+      if (match[0].length >= 3) found.add(match[0]);
+    }
+  }
+  return [...found];
+}
+
+function sharedHighSignalIdentifiers(a: string, b: string): string[] {
+  return highSignalIdentifiers(a).filter((identifier) => b.includes(identifier));
+}
 const STANDALONE_AFFIRM_RE =
   /^(?:对|是的|没错|好|好的|行|可以|同意|确认|正确|没问题|已验证通过|验证通过|已生效|配置成功了?|实测有效|ok|yes|lgtm)[。！!，,、\s]*$/iu;
 const ACTION_ADOPTION_CLAUSE_RE =
@@ -531,6 +554,10 @@ async function groundItems(
       reject("uncertain_user");
       continue;
     }
+    const evidencePosition = messages.indexOf(evidence);
+    const reply = evidencePosition >= 0 ? messages[evidencePosition + 1] : undefined;
+    const replyVeto = reply?.role === "user" &&
+      (ADOPTION_VETO_RE.test(reply.text) || FOLLOWUP_VETO_RE.test(reply.text));
     const original = evidence.role === "user" && userQuoteMatched && userCompatible &&
       confidence === "tentative" && item.action === "add" && compatibleEvidence(item.title, evidence_quote) &&
       directUserFact(evidence.text, evidence_quote, item.content);
@@ -542,22 +569,49 @@ async function groundItems(
         continue;
       }
       // Without user adoption, tool evidence can only create a tentative entry.
-      const reply = messages[messages.indexOf(evidence) + 1];
       const adopted = reply?.role === "user" && explicitAdoption(reply.text);
       const readback = item.category === "pitfall" &&
         evidence.readback?.some(field => item.content.includes(field) && evidence_quote.includes(field));
       const corroborated = evidence.support &&
         (evidence.support.kind === "source" || item.category === "pitfall") &&
         supportsConclusion(evidence.support, evidence_quote, item.content);
-      const verified = item.action === "add" && confidence === "tentative" &&
-        evidence_quote && evidence.text.includes(evidence_quote) && (readback || corroborated) &&
-        !(reply?.role === "user" && (ADOPTION_VETO_RE.test(reply.text) || /没生效|未生效|失败|回滚|错误|没解决|不行|不正确|没成功/.test(reply.text)));
-      if (evidence.role !== "assistant" || (!adopted && !verified) ||
-          /可能|猜测|推测|尚未确认|待验证|[？?]/u.test(verified ? evidence_quote : evidence.text)) {
+      const verified = item.action === "add" && (confidence === "tentative" || confidence === "confirmed") &&
+        evidence_quote && evidence.text.includes(evidence_quote) && (readback || corroborated) && !replyVeto;
+      // User-provided material (for example pasted interface docs) summarized by the
+      // assistant in the same turn is grounded even without an explicit "确认" reply.
+      const prevUser = evidence.role === "assistant" && evidencePosition > 0
+        ? messages.slice(0, evidencePosition).findLast((message) => message.role === "user")
+        : undefined;
+      const shared = prevUser ? sharedHighSignalIdentifiers(item.content, prevUser.text) : [];
+      const userDocGrounded = Boolean(prevUser) && shared.length >= 2 &&
+        Boolean(evidence_quote) && evidence.text.includes(evidence_quote) &&
+        !UNCERTAIN_CONCLUSION_RE.test(evidence_quote) && !UNCERTAIN_CONCLUSION_RE.test(item.content);
+      const userGrounded = Boolean(prevUser) && !replyVeto &&
+        !isBareAdoptionReply(prevUser!.text) &&
+        compatibleEvidence(item.content, prevUser!.text) &&
+        (userDocGrounded ||
+          (!isUncertainEvidenceClause(prevUser!.text, evidence_quote || item.content) &&
+            (contentGroundedInEvidence(item.content, prevUser!.text, evidence_quote) ||
+              looseEvidenceMatch(prevUser!.text, evidence_quote) ||
+              looseEvidenceMatch(prevUser!.text, item.content))));
+      const uncertainRejected = verified
+        ? UNCERTAIN_CONCLUSION_RE.test(evidence_quote)
+        : userGrounded
+          ? UNCERTAIN_CONCLUSION_RE.test(item.content) ||
+            (Boolean(evidence_quote) && UNCERTAIN_CONCLUSION_RE.test(evidence_quote))
+          : UNCERTAIN_CONCLUSION_RE.test(evidence.text);
+      if (evidence.role !== "assistant" ||
+          (!adopted && !verified && !(userGrounded && item.action === "add")) ||
+          uncertainRejected) {
         reject("not_adopted");
         continue;
       }
-      if (
+      if (userGrounded) {
+        if (!compatibleEvidence(item.content, prevUser!.text)) {
+          reject("evidence_incompatible");
+          continue;
+        }
+      } else if (
         !compatibleEvidence(item.content, evidence.text) ||
         !contentGroundedInEvidence(item.content, evidence.text, evidence_quote)
       ) {
@@ -702,11 +756,18 @@ export async function runAutoExtraction(
     let fallbackAfter: number | null = null;
     if (cursor.messageId !== null && !allMessages.some((message) => message.id === cursor.messageId)) {
       // The watermark message is gone (for example after compaction). Fall
-      // back to the last committed extraction time; without an anchor, skip
-      // rather than reprocess the transcript from the start.
-      fallbackAfter = state.last_extracted_at;
+      // back to the last committed extraction time or batch watermark; without
+      // any anchor, reanchor once so a legacy broken session recovers.
+      fallbackAfter = state.last_extracted_at ?? state.watermark_at;
       if (fallbackAfter === null) {
-        log("auto extraction: watermark lost without anchor", { session_id: sessionID });
+        const last = allMessages.at(-1);
+        if (last) {
+          const at = last.created > 0 ? last.created : now;
+          await deps.service.setSessionState(sessionID, last.id, state.last_extracted_at, at);
+          log("auto extraction: watermark lost without anchor, reanchored", { session_id: sessionID });
+        } else {
+          log("auto extraction: watermark lost without anchor", { session_id: sessionID });
+        }
         return { status: "skipped", reason: "watermark_lost" };
       }
       log("auto extraction: watermark compacted, resuming by timestamp", { session_id: sessionID });
@@ -730,6 +791,8 @@ export async function runAutoExtraction(
       fallbackAfter
     );
     if (!increment) return { status: "skipped", reason: "no_increment" };
+    const lastBatchMessage = increment.messages.at(-1);
+    const watermarkAt = lastBatchMessage && lastBatchMessage.created > 0 ? lastBatchMessage.created : now;
     // A queued tail should be processed even when shorter than the usual
     // minimum. Skip the success cooldown until the backlog is drained.
     const hasBacklog = cursor.messageId !== null && state.last_extracted_at === null;
@@ -738,7 +801,7 @@ export async function runAutoExtraction(
     if (!hasProof && increment.userCount === 0) {
       // Assistant-only material cannot substantiate a new memory.
       const applied = await deps.service.applyExtractionBatch(
-        sessionID, cursor, increment.next, increment.hasMore ? null : state.last_extracted_at, []
+        sessionID, cursor, increment.next, increment.hasMore ? null : state.last_extracted_at, [], undefined, watermarkAt
       );
       return { status: "skipped", reason: applied ? "no_user_text" : "progress_changed", hasMore: !!applied && increment.hasMore };
     }
@@ -857,14 +920,14 @@ export async function runAutoExtraction(
       if (config.autoCaptureDryRun) {
         const captured = appendDryRun(config, sessionID, items, now);
         const applied = await timed("write", () =>
-          deps.service.applyExtractionBatch(sessionID, cursor, increment.next, completedAt, [])
+          deps.service.applyExtractionBatch(sessionID, cursor, increment.next, completedAt, [], undefined, watermarkAt)
         );
         if (!applied) return { status: "skipped", reason: "progress_changed" };
         log("auto extraction: dry run captured", { captured, skipped, ...diag() });
         return { status: "ok", added: 0, updated: 0, skippedItems: skipped, dryRun: true, captured, hasMore: increment.hasMore };
       }
       const applied = await timed("write", () =>
-        deps.service.applyExtractionBatch(sessionID, cursor, increment.next, completedAt, items, scripts)
+        deps.service.applyExtractionBatch(sessionID, cursor, increment.next, completedAt, items, scripts, watermarkAt)
       );
       if (!applied) return { status: "skipped", reason: "progress_changed" };
       const { added, updated, conflicts } = applied;

@@ -77,7 +77,7 @@ describe("tool registration", () => {
       const invalid = JSON.parse(
         (
           await mutate.execute(
-            { action: "add", title: "过长", category: "domain_rule", content: "字".repeat(401) },
+            { action: "add", title: "过长", category: "domain_rule", content: "字".repeat(801) },
             {}
           )
         ).content
@@ -93,6 +93,108 @@ describe("tool registration", () => {
       expect(logText).toMatch(/"hits":1/);
       expect(logText).toContain("memory tool error");
       expect(logText).toContain("unverified_evidence");
+    } finally {
+      await runtime.cleanup();
+    }
+  });
+
+  it("returns a memory's original conversation by source id with redaction and graceful fallback", async () => {
+    const runtime = createTestRuntime();
+    const added: Array<{ name: string; execute: (args: unknown, point: unknown) => Promise<{ content: string }> }> = [];
+    const ctx = {
+      tool: {
+        transform: async (callback: (editor: unknown) => void) => {
+          callback({
+            add: (tool: { name: string }) => added.push(tool as never),
+            get: () => undefined,
+            list: () => [],
+            namespace: () => {},
+            update: () => {},
+            remove: () => {},
+          });
+        },
+      },
+    } as unknown as Context;
+    const docText = "接口文档：POST /api/v2/orders/refund\nHeader：X-Tenant-Id\n超时：30s，错误码 ORDER_TIMEOUT_503\n凭据：password: abc12345\n" +
+      "详细说明".repeat(1260);
+    const summary = "退款接口 POST /api/v2/orders/refund 超时 30s 返回错误码 ORDER_TIMEOUT_503。";
+    try {
+      await registerMemoryTools(ctx, runtime.service, {
+        getMessages: async (sessionID) => {
+          if (sessionID === "s-long") {
+            return [
+              { id: "u-doc", type: "user", text: docText, time: { created: 100 } },
+              { id: "a-sum", type: "assistant", text: summary, time: { created: 200 } },
+            ];
+          }
+          throw new Error("session deleted");
+        },
+        blockedPatterns: [],
+        onWrite: () => {},
+      });
+      const search = added.find((tool) => tool.name === "memory_search")!;
+      runtime.embedder.set("退款接口契约\n退款接口当前摘要", 0);
+      runtime.embedder.set("退款接口原文\n退款接口用户原文摘要", 1.2);
+      runtime.embedder.set("手工规则\n手工记忆正文", 2.4);
+      runtime.embedder.set("已删除会话\n来源会话丢失", 3.6);
+      const withAssistantSource = await runtime.service.importRecord({
+        title: "退款接口契约",
+        category: "data_constraint",
+        content: "退款接口当前摘要",
+        source_ref: "opencode-session:s-long/message:a-sum",
+      });
+      const withUserSource = await runtime.service.importRecord({
+        title: "退款接口原文",
+        category: "data_constraint",
+        content: "退款接口用户原文摘要",
+        source_ref: "opencode-session:s-long/message:u-doc",
+      });
+      const noSource = await runtime.service.mutate({
+        action: "add", title: "手工规则", category: "domain_rule", content: "手工记忆正文",
+      });
+      const missing = await runtime.service.importRecord({
+        title: "已删除会话", category: "domain_rule", content: "来源会话丢失",
+        source_ref: "opencode-session:s-missing/message:m1",
+      });
+
+      const original = JSON.parse((await search.execute({ source_id: withAssistantSource.id }, {})).content) as {
+        id: string; title: string; content: string; original_available: boolean; truncated: boolean;
+        messages: Array<{ id: string; role: string; text: string }>;
+      };
+      expect(original).toMatchObject({
+        id: withAssistantSource.id, title: "退款接口契约", content: "退款接口当前摘要",
+        original_available: true, truncated: false,
+      });
+      expect(original.messages.map((message) => message.id)).toEqual(["u-doc", "a-sum"]);
+      expect(original.messages[0]!.text.length).toBeGreaterThan(5000);
+      expect(original.messages[0]!.text).toContain("/api/v2/orders/refund");
+      expect(original.messages[0]!.text).toContain("[REDACTED]");
+      expect(original.messages[0]!.text).not.toContain("abc12345");
+      expect(JSON.stringify(original)).not.toContain("abc12345");
+
+      const userAnchor = JSON.parse((await search.execute({ source_id: withUserSource.id }, {})).content) as {
+        original_available: boolean; messages: Array<{ id: string }>;
+      };
+      expect(userAnchor.original_available).toBe(true);
+      expect(userAnchor.messages.map((message) => message.id)).toEqual(["u-doc", "a-sum"]);
+
+      const plain = JSON.parse((await search.execute({ source_id: noSource.id }, {})).content) as Record<string, unknown>;
+      expect(plain).toEqual({
+        id: noSource.id, title: "手工规则", content: "手工记忆正文",
+        original_available: false, note: "该记忆无原始会话引用，以上为当前完整正文",
+      });
+
+      const unavailable = JSON.parse((await search.execute({ source_id: missing.id }, {})).content) as {
+        content: string; original_available: boolean; note?: string;
+      };
+      expect(unavailable).toMatchObject({ content: "来源会话丢失", original_available: false });
+      expect(unavailable.note).toBeTruthy();
+
+      const logText = readFileSync(join(dirname(runtime.config.storagePath), "test.log"), "utf-8");
+      expect(logText).toContain("memory source read");
+      expect(logText).not.toContain("abc12345");
+      expect(logText).not.toContain("详细说明");
+      expect(logText).not.toContain("退款接口当前摘要");
     } finally {
       await runtime.cleanup();
     }

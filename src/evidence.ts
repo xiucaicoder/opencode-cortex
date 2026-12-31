@@ -100,6 +100,22 @@ export function sessionSourceRef(sessionID: string, messageID: string): string {
   return `opencode-session:${encodeURIComponent(sessionID)}/message:${encodeURIComponent(messageID)}`;
 }
 
+export function parseSessionSourceRef(
+  ref?: string | null
+): { sessionID: string; messageID: string } | null {
+  if (!ref) return null;
+  const match = /^opencode-session:([^/]+)\/message:(.+)$/.exec(ref);
+  if (!match) return null;
+  try {
+    const sessionID = decodeURIComponent(match[1]!);
+    const messageID = decodeURIComponent(match[2]!);
+    if (!sessionID || !messageID) return null;
+    return { sessionID, messageID };
+  } catch {
+    return null;
+  }
+}
+
 /** Cheap guards for detectable contradictions. The independent review checks meaning. */
 export function compatibleEvidence(content: string, quote: string): boolean {
   const numbers = (text: string) => text.normalize("NFKC").match(/\d+(?:\.\d+)?/g) ?? [];

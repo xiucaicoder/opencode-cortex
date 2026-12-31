@@ -8,8 +8,8 @@ import {
   type MutateInput,
   type MutateResult,
 } from "./memory-service.js";
-import { compatibleEvidence, sessionSourceRef, type VerifyEvidence } from "./evidence.js";
-import { toExtractMessages, type RawSessionMessage } from "./extraction.js";
+import { compatibleEvidence, parseSessionSourceRef, sessionSourceRef, type VerifyEvidence } from "./evidence.js";
+import { toExtractMessages, type ExtractMessage, type RawSessionMessage } from "./extraction.js";
 import { log } from "./logger.js";
 import { redactSecrets } from "./secrets.js";
 
@@ -26,7 +26,11 @@ interface ToolWriteDeps {
 const SEARCH_INPUT = {
   type: "object",
   properties: {
-    script_id: { type: "string", description: "按记忆 ID 读取脚本快照，仅返回数据，不执行代码。与 query 二选一。" },
+    script_id: { type: "string", description: "按记忆 ID 读取脚本快照，仅返回数据，不执行代码。与 query / source_id 三选一。" },
+    source_id: {
+      type: "string",
+      description: "按记忆 ID 读取该记忆来源会话的原始完整对话（经脱敏，用于查看被摘要压缩的完整接口文档或细节）。与 query / script_id 三选一。",
+    },
     query: {
       type: "string",
       description: "按业务含义描述要查找的规则、决策、约束或踩坑；不要只写文件名。",
@@ -111,6 +115,84 @@ function logToolError(tool: string, error: unknown): void {
   });
 }
 
+const SOURCE_READ_MAX_CHARS = 12000;
+
+async function readMemorySource(
+  sourceID: string,
+  service: MemoryService,
+  deps: Pick<ToolWriteDeps, "getMessages" | "blockedPatterns">,
+  started: number
+): Promise<Record<string, unknown>> {
+  const item = await service.getActive(sourceID);
+  if (!item) throw new MemoryError("not_found", `记忆 ${sourceID} 不存在或已归档`, { id: sourceID });
+  const base = { id: item.id, title: item.title, content: item.content };
+  const parsed = parseSessionSourceRef(item.source_ref);
+  if (!parsed) {
+    log("memory source read", {
+      source_id: item.id, hit: false, original_available: false, chars: 0, ms: Date.now() - started,
+    });
+    return { ...base, original_available: false, note: "该记忆无原始会话引用，以上为当前完整正文" };
+  }
+  let raw: RawSessionMessage[];
+  try {
+    raw = await deps.getMessages(parsed.sessionID);
+  } catch {
+    log("memory source read", {
+      source_id: item.id, hit: true, original_available: false, reason: "session_unavailable",
+      chars: 0, ms: Date.now() - started,
+    });
+    return { ...base, original_available: false, note: "来源会话不可用，以上为当前完整正文" };
+  }
+  const messages = toExtractMessages(raw);
+  const index = messages.findIndex((message) => message.id === parsed.messageID);
+  if (index < 0) {
+    log("memory source read", {
+      source_id: item.id, hit: true, original_available: false, reason: "message_missing",
+      chars: 0, ms: Date.now() - started,
+    });
+    return { ...base, original_available: false, note: "未在来源会话中找到原始消息，以上为当前完整正文" };
+  }
+  const anchor = messages[index]!;
+  const selected: ExtractMessage[] = [];
+  if (anchor.role === "assistant") {
+    const previousUser = messages.slice(0, index).findLast((message) => message.role === "user");
+    if (previousUser) selected.push(previousUser);
+    selected.push(anchor);
+  } else {
+    selected.push(anchor);
+    const next = messages[index + 1];
+    if (next?.role === "assistant") selected.push(next);
+  }
+  let remaining = SOURCE_READ_MAX_CHARS;
+  let truncated = false;
+  let chars = 0;
+  const out: Array<{ id: string; role: string; text: string }> = [];
+  for (const [position, message] of selected.entries()) {
+    const text = redactSecrets(message.text, deps.blockedPatterns).text;
+    const points = [...text];
+    if (points.length > remaining) {
+      if (remaining > 0) {
+        out.push({ id: message.id, role: message.role, text: points.slice(0, remaining).join("") });
+        chars += remaining;
+        remaining = 0;
+      }
+      truncated = true;
+      break;
+    }
+    out.push({ id: message.id, role: message.role, text });
+    chars += points.length;
+    remaining -= points.length;
+    if (remaining === 0) {
+      if (position < selected.length - 1) truncated = true;
+      break;
+    }
+  }
+  log("memory source read", {
+    source_id: item.id, hit: true, original_available: true, chars, truncated, ms: Date.now() - started,
+  });
+  return { ...base, original_available: true, messages: out, truncated };
+}
+
 export async function registerMemoryTools(ctx: Context, service: MemoryService, deps: ToolWriteDeps): Promise<void> {
   const receipts = new ToolReceipts();
   if (service.learningEnabled && !deps.verifyMutate && deps.mutateEnabled !== false) {
@@ -131,11 +213,12 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
       description:
         "跨项目检索，当前项目优先。先核对来源项目及适用环境。可查找业务规则、架构决策、数据约束、踩坑记录和可复用脚本。写新脚本前先搜索已有脚本，命中后用 script_id 读取快照。" + SCRIPT_REUSE + "在修改业务逻辑、数据结构或状态流转之前，必须先调用本工具确认既有约束，避免只按代码字面实现而违反业务规则。仅返回可用的 active 条目；需要修改或归档时，使用返回的 id 和 version。",
       input: SEARCH_INPUT as unknown as never,
-      execute: async (args: { script_id?: string; query?: string; limit?: number; related_file?: string }, context) => {
+      execute: async (args: { script_id?: string; source_id?: string; query?: string; limit?: number; related_file?: string }, context) => {
         const started = Date.now();
         try {
           if (args.script_id) return { content: JSON.stringify(await service.script(args.script_id)) };
-          if (!args.query?.trim()) throw new MemoryError("missing_field", "请提供 query 或 script_id");
+          if (args.source_id) return { content: JSON.stringify(await readMemorySource(args.source_id, service, deps, started)) };
+          if (!args.query?.trim()) throw new MemoryError("missing_field", "请提供 query、script_id 或 source_id");
           const hits = await service.search(args.query ?? "", args.limit ?? 5, false, args.related_file);
           log("memory search", {
             session_id: context.sessionID,

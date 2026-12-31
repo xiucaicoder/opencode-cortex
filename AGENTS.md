@@ -31,7 +31,7 @@ bun run scripts/smoke.ts
 ## Invariants
 
 - Exactly four categories: `domain_rule`, `arch_decision`, `data_constraint`, `pitfall` (including system/integration/operational pitfalls and workarounds).
-- `content` ≤ 400 characters (code points, not bytes); extraction auto-truncates slightly oversized content instead of dropping it.
+- `content` ≤ 800 characters (code points, not bytes); extraction auto-truncates slightly oversized content instead of dropping it.
 - Only two model-facing tools (`memory_search`, plus optional lightweight `memory_mutate`); import/export stay as scripts.
 - `delete` archives (`status=archived`); never hard-delete rows.
 - `update`/`delete` require `version`; stale versions are rejected.

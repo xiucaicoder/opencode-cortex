@@ -21,7 +21,7 @@ describe("seamless memory defaults and config", () => {
       expect(cfg.autoExtract.cooldownMinutes).toBe(0);
       expect(cfg.autoExtract.minInputChars).toBe(30);
       expect(cfg.autoExtract.failureBackoffMinutes).toEqual([1, 2, 5]);
-      expect(cfg.autoRecall).toEqual({ enabled: true, maxItems: 3, minScore: 0.48, maxChars: 1200 });
+      expect(cfg.autoRecall).toEqual({ enabled: true, maxItems: 3, minScore: 0.48, maxChars: 2400 });
       expect(cfg.tentative).toEqual({ enabled: true, ttlDays: 14, scorePenalty: 0.85 });
       expect(cfg.toolMutate).toEqual({ enabled: true, verifyEnabled: false });
     } finally {
@@ -624,5 +624,51 @@ it("idle extraction confirms the complete scoped user quote even when the model 
     const [saved] = await runtime.service.listActive();
     expect(saved?.content).toBe(quote);
     expect(saved?.tentative).toBeFalsy();
+  } finally { await runtime.cleanup(); }
+});
+
+it("grounds an assistant summary of a pasted interface doc as tentative without an explicit confirmation", async () => {
+  const runtime = createTestRuntime();
+  const doc = [
+    "接口文档：POST /api/v2/orders/refund",
+    "Header：X-Tenant-Id、X-Request-Id",
+    "超时：30s，超时错误码 ORDER_TIMEOUT_503",
+    "入参：orderId、refundAmount、refundReason",
+    "出参：refundNo、refundStatus",
+  ].join("\n");
+  const summary =
+    "退款接口 POST /api/v2/orders/refund 需要 Header X-Tenant-Id，超时 30s 返回错误码 ORDER_TIMEOUT_503；" +
+    "入参 orderId、refundAmount、refundReason，出参 refundNo、refundStatus。";
+  const content =
+    "退款接口 POST /api/v2/orders/refund 需 Header X-Tenant-Id，超时 30s 返回 ORDER_TIMEOUT_503；" +
+    "入参 orderId、refundAmount、refundReason，出参 refundNo、refundStatus。";
+  const quote = "退款接口 POST /api/v2/orders/refund 需要 Header X-Tenant-Id，超时 30s 返回错误码 ORDER_TIMEOUT_503";
+  try {
+    const outcome = await runAutoExtraction("doc-summary", runtime.config, {
+      service: runtime.service,
+      readPrompt: () => "PROMPT",
+      getMessages: async () => [
+        { id: "u-doc", type: "user", text: doc, time: { created: 100 } },
+        { id: "a-sum", type: "assistant", text: summary, time: { created: 200 } },
+      ],
+      generate: async () =>
+        JSON.stringify([
+          {
+            action: "add",
+            title: "退款接口契约",
+            category: "data_constraint",
+            content,
+            related_files: [],
+            confidence: "confirmed",
+            evidence_index: 2,
+            evidence_quote: quote,
+          },
+        ]),
+    });
+    expect(outcome).toMatchObject({ status: "ok", added: 1 });
+    const [saved] = await runtime.service.listActive();
+    expect(saved?.tentative).toBe(true);
+    expect(saved?.content).toBe(content);
+    expect(saved?.source_ref).toBe("opencode-session:doc-summary/message:a-sum");
   } finally { await runtime.cleanup(); }
 });

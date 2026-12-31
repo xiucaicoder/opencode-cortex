@@ -62,7 +62,7 @@ describe("memory_mutate validation", () => {
     }
   });
 
-  it("rejects content longer than 400 characters", async () => {
+  it("rejects content longer than 800 characters", async () => {
     const runtime = createTestRuntime();
     try {
       const error = await catchError(
@@ -70,24 +70,24 @@ describe("memory_mutate validation", () => {
           action: "add",
           title: "超长规则",
           category: "domain_rule",
-          content: "字".repeat(401),
+          content: "字".repeat(801),
         })
       );
       expect(error.code).toBe("content_too_long");
-      expect(error.details).toMatchObject({ length: 401, max: 400 });
+      expect(error.details).toMatchObject({ length: 801, max: 800 });
     } finally {
       await runtime.cleanup();
     }
   });
 
-  it("accepts exactly 400 characters", async () => {
+  it("accepts exactly 800 characters", async () => {
     const runtime = createTestRuntime();
     try {
       const result = await runtime.service.mutate({
         action: "add",
         title: "边界规则",
         category: "domain_rule",
-        content: "字".repeat(400),
+        content: "字".repeat(800),
       });
       expect(result.success).toBe(true);
     } finally {

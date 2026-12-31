@@ -98,6 +98,7 @@ export interface TitleEntry {
   id: string;
   category: MemoryCategory;
   title: string;
+  recent?: boolean;
 }
 
 export interface AutoMutation extends VerifiedMutation {
@@ -113,7 +114,7 @@ export interface AutoMutation extends VerifiedMutation {
 
 export { MemoryError };
 
-export const MAX_CONTENT_CHARS = 400;
+export const MAX_CONTENT_CHARS = 800;
 
 const SKIPPABLE_AUTO_ERRORS = new Set([
   "archived", "blocked_secret", "stale_evidence", "content_too_long", "duplicate", "duplicate_protected",
@@ -580,9 +581,9 @@ ${requiredString(input.content, "content")}`);
     return this.store.getSessionState(sessionID);
   }
 
-  async setSessionState(sessionID: string, messageID: string, at: number): Promise<void> {
+  async setSessionState(sessionID: string, messageID: string, at: number | null, watermarkAt: number | null = null): Promise<void> {
     await this.ready();
-    await this.store.setSessionState(sessionID, { messageId: messageID, offset: 0 }, at);
+    await this.store.setSessionState(sessionID, { messageId: messageID, offset: 0 }, at, watermarkAt);
   }
 
   async recordExtractionFailure(
@@ -640,7 +641,8 @@ ${requiredString(input.content, "content")}`);
     next: ExtractionCursor,
     at: number | null,
     items: AutoMutation[],
-    scripts?: ReadonlyMap<AutoMutation, ScriptAttachment>
+    scripts?: ReadonlyMap<AutoMutation, ScriptAttachment>,
+    watermarkAt: number | null = null
   ): Promise<{ added: number; updated: number; skipped: number; conflicts: number; duplicates: number; additions: Snapshot[]; lastTitle?: string } | null> {
     await this.ready();
 
@@ -701,7 +703,7 @@ ${requiredString(input.content, "content")}`);
           log("auto extraction: item skipped", { code: error.code, action: input.action });
         }
       }
-      await store.setSessionState(sessionID, next, at);
+      await store.setSessionState(sessionID, next, at, watermarkAt);
       return result;
     });
   }

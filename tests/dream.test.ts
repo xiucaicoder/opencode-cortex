@@ -152,7 +152,7 @@ test("changed secret rules exclude old data before prompting", async () => {
 });
 
 test("oversized merge leaves both rows intact", async () => {
-  await seed("库存".repeat(200));
+  await seed("库存".repeat(401));
   await run("merge");
   expect(await r.store.listActive()).toHaveLength(2);
   expect(await r.store.listHistory("b")).toHaveLength(0);

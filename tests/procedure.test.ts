@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createTestRuntime } from "./helpers.js";
 import { runAutoExtraction, type RawSessionMessage } from "../src/extraction.js";
-import { procedures, type SessionPart } from "../src/procedure.js";
+import { procedures, readbackEvidence, supportsConclusion, type SessionPart, type ToolSupport } from "../src/procedure.js";
 import { buildAutoRecallBlock } from "../src/inject.js";
 
 function tool(name: string, input: Record<string, unknown>, text = "", status = "completed"): SessionPart {
@@ -139,6 +139,39 @@ test("strict verification stays user-only and dry runs never write memories", as
       await r.cleanup();
     }
   }
+});
+
+test("read-only document tools ground conclusions via shared technical identifiers", () => {
+  const quote = "接口 /api/v2/orders/refund 使用 X-Tenant-Id 请求头，超时返回 ORDER_TIMEOUT_503";
+  const messages: RawSessionMessage[] = [
+    { id: "u", type: "user", text: "查一下退款接口文档" },
+    {
+      id: "a", type: "assistant", content: [
+        tool("wiki_get_page", { page: "refund" },
+          "API 文档：POST /api/v2/orders/refund\nHeader: X-Tenant-Id\nError: ORDER_TIMEOUT_503"),
+        { type: "text", text: quote },
+      ],
+    },
+  ];
+  const support = new Map<string, ToolSupport>();
+  readbackEvidence(messages, [], undefined, support);
+  expect(support.get("a")).toMatchObject({ kind: "source" });
+  expect(support.get("a")!.anchors).toContain("/api/v2/orders/refund");
+  expect(support.get("a")!.anchors).toContain("ORDER_TIMEOUT_503");
+  expect(supportsConclusion(support.get("a")!, quote, quote)).toBe(true);
+
+  const writeTool: RawSessionMessage[] = [
+    { id: "u", type: "user", text: "查一下退款接口文档" },
+    {
+      id: "a", type: "assistant", content: [
+        tool("page_update", { page: "refund" }, "POST /api/v2/orders/refund X-Tenant-Id ORDER_TIMEOUT_503"),
+        { type: "text", text: quote },
+      ],
+    },
+  ];
+  const writeSupport = new Map<string, ToolSupport>();
+  readbackEvidence(writeTool, [], undefined, writeSupport);
+  expect(writeSupport.get("a")).toBeUndefined();
 });
 
 test("negative outcome, mismatched page or ambiguous scope cannot establish success", () => {

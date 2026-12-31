@@ -87,6 +87,7 @@ export interface SessionState {
   last_extracted_message_id: string | null;
   last_extracted_offset: number;
   last_extracted_at: number | null;
+  watermark_at: number | null;
   attempt_target_id: string | null;
   failed_attempts: number;
   failed_at: number | null;
@@ -315,6 +316,7 @@ export class MemoryStore {
     hasHistory: boolean;
     hasStats: boolean;
     hasSessionState: boolean;
+    hasWatermark: boolean;
   };
 
   constructor(private readonly options: StoreOptions) {}
@@ -430,6 +432,9 @@ export class MemoryStore {
           const hasRecallFlag = hasConflicts && (await db.all("PRAGMA table_info(memory_conflicts)"))
             .some(row => row.name === "blocks_recall");
           const fields = new Set((await db.all("PRAGMA table_info(memories)")).map(row => row.name));
+          const hasSessionState = tables.has("session_state");
+          const hasWatermark = hasSessionState &&
+            (await db.all("PRAGMA table_info(session_state)")).some(row => row.name === "watermark_at");
           this.readOnlySchema = {
             hasKind: fields.has("kind"), hasProject: fields.has("project_id"),
             hasMeta: tables.has("project_meta"),
@@ -437,7 +442,8 @@ export class MemoryStore {
             hasRecallFlag,
             hasHistory: tables.has("memory_history"),
             hasStats: tables.has("memory_stats"),
-            hasSessionState: tables.has("session_state"),
+            hasSessionState,
+            hasWatermark,
           };
         } else {
           await this.initialize(db);
@@ -497,6 +503,7 @@ export class MemoryStore {
           last_extracted_message_id TEXT,
           last_extracted_offset INTEGER NOT NULL DEFAULT 0,
           last_extracted_at INTEGER,
+          watermark_at INTEGER,
           attempt_target_id TEXT,
           failed_attempts INTEGER NOT NULL DEFAULT 0,
           failed_at INTEGER
@@ -579,6 +586,7 @@ export class MemoryStore {
         last_extracted_message_id TEXT,
         last_extracted_offset INTEGER NOT NULL DEFAULT 0,
         last_extracted_at INTEGER,
+        watermark_at INTEGER,
         attempt_target_id TEXT,
         failed_attempts INTEGER NOT NULL DEFAULT 0,
         failed_at INTEGER
@@ -697,6 +705,7 @@ export class MemoryStore {
   private async ensureSessionStateColumns(db: Database): Promise<void> {
     const columns: Array<[string, string]> = [
       ["last_extracted_offset", "INTEGER NOT NULL DEFAULT 0"],
+      ["watermark_at", "INTEGER"],
       ["attempt_target_id", "TEXT"],
       ["failed_attempts", "INTEGER NOT NULL DEFAULT 0"],
       ["failed_at", "INTEGER"],
@@ -817,9 +826,10 @@ export class MemoryStore {
 
   async getSessionState(sessionID: string): Promise<SessionState> {
     const db = await this.query();
+    const watermarkColumn = this.readOnlySchema?.hasWatermark === false ? "NULL" : "watermark_at";
     const row = (await db.get(
-      `SELECT last_extracted_message_id, last_extracted_offset, last_extracted_at, attempt_target_id,
-              failed_attempts, failed_at
+      `SELECT last_extracted_message_id, last_extracted_offset, last_extracted_at,
+              ${watermarkColumn} AS watermark_at, attempt_target_id, failed_attempts, failed_at
        FROM session_state WHERE session_id = ?`,
       this.prefix + sessionID
     )) as Partial<SessionState> | null;
@@ -827,6 +837,7 @@ export class MemoryStore {
       last_extracted_message_id: row?.last_extracted_message_id ?? null,
       last_extracted_offset: row?.last_extracted_offset ?? 0,
       last_extracted_at: row?.last_extracted_at ?? null,
+      watermark_at: row?.watermark_at == null ? null : Number(row.watermark_at),
       attempt_target_id: row?.attempt_target_id ?? null,
       failed_attempts: row?.failed_attempts ?? 0,
       failed_at: row?.failed_at ?? null,
@@ -834,24 +845,31 @@ export class MemoryStore {
   }
 
   /** Advance the watermark and clear all retry bookkeeping. */
-  async setSessionState(sessionID: string, cursor: ExtractionCursor, at: number | null): Promise<void> {
+  async setSessionState(
+    sessionID: string,
+    cursor: ExtractionCursor,
+    at: number | null,
+    watermarkAt: number | null = null
+  ): Promise<void> {
     const db = await this.query();
     await db.run(
       `INSERT INTO session_state (
-         session_id, last_extracted_message_id, last_extracted_offset, last_extracted_at,
+         session_id, last_extracted_message_id, last_extracted_offset, last_extracted_at, watermark_at,
          attempt_target_id, failed_attempts, failed_at
-       ) VALUES (?, ?, ?, ?, NULL, 0, NULL)
+       ) VALUES (?, ?, ?, ?, ?, NULL, 0, NULL)
        ON CONFLICT(session_id) DO UPDATE SET
          last_extracted_message_id = excluded.last_extracted_message_id,
          last_extracted_offset = excluded.last_extracted_offset,
          last_extracted_at = excluded.last_extracted_at,
+         watermark_at = excluded.watermark_at,
          attempt_target_id = NULL,
          failed_attempts = 0,
          failed_at = NULL`,
       this.prefix + sessionID,
       cursor.messageId,
       cursor.offset,
-      at
+      at,
+      watermarkAt
     );
   }
 
@@ -1098,9 +1116,10 @@ export class MemoryStore {
   async listSessionStates(): Promise<Array<SessionState & { session_id: string }>> {
     const db = await this.query();
     if (this.readOnlySchema?.hasSessionState === false) return [];
+    const watermarkColumn = this.readOnlySchema?.hasWatermark === false ? "NULL" : "watermark_at";
     const rows = (await db.all(
       `SELECT session_id, last_extracted_message_id, last_extracted_offset, last_extracted_at,
-              attempt_target_id, failed_attempts, failed_at
+              ${watermarkColumn} AS watermark_at, attempt_target_id, failed_attempts, failed_at
        FROM session_state WHERE session_id LIKE ?
        ORDER BY COALESCE(failed_at, last_extracted_at, 0) DESC`, this.prefix + "%"
     )) as Array<Record<string, unknown>>;
@@ -1109,6 +1128,7 @@ export class MemoryStore {
       last_extracted_message_id: row.last_extracted_message_id == null ? null : String(row.last_extracted_message_id),
       last_extracted_offset: Number(row.last_extracted_offset ?? 0),
       last_extracted_at: row.last_extracted_at == null ? null : Number(row.last_extracted_at),
+      watermark_at: row.watermark_at == null ? null : Number(row.watermark_at),
       attempt_target_id: row.attempt_target_id == null ? null : String(row.attempt_target_id),
       failed_attempts: Number(row.failed_attempts ?? 0),
       failed_at: row.failed_at == null ? null : Number(row.failed_at),
@@ -1423,23 +1443,54 @@ export class MemoryStore {
     return hits.slice(0, limit);
   }
 
-  async listActiveTitles(limit: number): Promise<Array<Pick<MemoryRecord, "id" | "category" | "title" | "kind" | "project_name" | "project_id">>> {
+  async listActiveTitles(limit: number): Promise<Array<Pick<MemoryRecord, "id" | "category" | "title" | "kind" | "project_name" | "project_id"> & { recent?: boolean }>> {
     const db = await this.connection();
+    if (limit <= 0) return [];
     const scoped = this.readOnlySchema?.hasProject !== false;
-    const rows = (await db.all(
-      `SELECT id, category, title${this.readOnlySchema?.hasKind === false ? "" : ", kind"}${scoped ? ", project_name, project_id" : ""} FROM memories
-       WHERE ${AVAILABLE_MEMORY}
-       ORDER BY ${scoped ? "(project_id = ?) DESC," : ""} created_at ASC, id ASC
-       LIMIT ?`,
-      ...(scoped ? [this.scope] : []), limit
-    )) as Array<Record<string, unknown>>;
-    return rows.map((row) => ({
+    const kindSelect = this.readOnlySchema?.hasKind === false ? "" : ", kind";
+    const projectSelect = scoped ? ", project_name, project_id" : "";
+    const totalRow = (await db.get(
+      `SELECT COUNT(*) AS count FROM memories WHERE ${AVAILABLE_MEMORY}`
+    )) as { count?: number } | null;
+    const total = Number(totalRow?.count ?? 0);
+    const mapRow = (row: Record<string, unknown>) => ({
       id: String(row.id),
       category: String(row.category) as MemoryCategory,
       kind: readKind(row),
       project_id: String(row.project_id ?? ""), project_name: String(row.project_name ?? ""),
       title: String(row.title),
-    }));
+    });
+    if (total <= limit) {
+      const rows = (await db.all(
+        `SELECT id, category, title${kindSelect}${projectSelect} FROM memories
+         WHERE ${AVAILABLE_MEMORY}
+         ORDER BY ${scoped ? "(project_id = ?) DESC," : ""} created_at ASC, id ASC
+         LIMIT ?`,
+        ...(scoped ? [this.scope] : []), limit
+      )) as Array<Record<string, unknown>>;
+      return rows.map(mapRow);
+    }
+    const recentQuota = Math.min(30, Math.max(1, Math.floor(limit / 5)));
+    const recentRows = (await db.all(
+      `SELECT id, category, title${kindSelect}${projectSelect} FROM memories
+       WHERE ${AVAILABLE_MEMORY}
+       ORDER BY ${scoped ? "(project_id = ?) DESC," : ""} updated_at DESC, id DESC
+       LIMIT ?`,
+      ...(scoped ? [this.scope] : []), recentQuota
+    )) as Array<Record<string, unknown>>;
+    const recent = recentRows.map((row) => ({ ...mapRow(row), recent: true }));
+    const remaining = limit - recent.length;
+    if (remaining <= 0) return recent.slice(0, limit);
+    const recentIds = recent.map((entry) => entry.id);
+    const placeholders = recentIds.map(() => "?").join(",");
+    const historicalRows = (await db.all(
+      `SELECT id, category, title${kindSelect}${projectSelect} FROM memories
+       WHERE ${AVAILABLE_MEMORY} AND id NOT IN (${placeholders})
+       ORDER BY ${scoped ? "(project_id = ?) DESC," : ""} created_at ASC, id ASC
+       LIMIT ?`,
+      ...recentIds, ...(scoped ? [this.scope] : []), remaining
+    )) as Array<Record<string, unknown>>;
+    return [...historicalRows.map(mapRow), ...recent];
   }
 
   async countActive(): Promise<number> {

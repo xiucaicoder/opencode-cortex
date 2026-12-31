@@ -53,7 +53,7 @@
     "enabled": true,
     "maxItems": 3,
     "minScore": 0.48,
-    "maxChars": 1200
+    "maxChars": 2400
   },
 
   // AI 归纳+短确认条目的待确认分级与自动淘汰

@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui";
 import { activityLine, type Activity } from "./activity.js";
 import type { Entry, Report, Revision } from "./manager.js";
+import { MAX_CONTENT_CHARS } from "./memory-service.js";
 
 export const kinds = { knowledge: "记忆", experience: "经验", script: "脚本" };
 export const filters = { active: "全部", ...kinds, recalled: "最近召回", tentative: "待确认", conflict: "冲突", archived: "已归档" };
@@ -63,7 +64,7 @@ export async function edit(dialog: Dialog, call: Call, m?: Entry) {
   const title = await dialog.prompt({ title: "记忆标题", value: m && displayTitle(m) });
   if (!title?.trim()) return;
   const category = m?.category ?? "domain_rule";
-  const content = await dialog.prompt({ title: "记忆正文 · 最多 400 字", description: "Shift+Enter 换行，Enter 继续", value: m?.content });
+  const content = await dialog.prompt({ title: `记忆正文 · 最多 ${MAX_CONTENT_CHARS} 字`, description: "Shift+Enter 换行，Enter 继续", value: m?.content });
   if (!content?.trim()) return;
   const files = await dialog.prompt({ title: "关联文件 · 每行一个，可留空", value: m?.related_files.join("\n") ?? "" });
   if (files === undefined) return;

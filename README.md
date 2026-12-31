@@ -72,7 +72,7 @@ Code Mode 中可在同一次 `execute` 内先等待工具完成，再引用真�
 
 ### `memory_mutate(action, evidence_quote, id?, version?, title?, category?, content?, related_files?)`
 
-- `content` 最多 400 字。
+- `content` 最多 800 字。
 - 新增条目的 `id` 为 8 位十六进制短 id；冲突时自动重试并延长位数。打开阶段 2 旧库时，已有 UUID 会就地缩短为短 id（冲突时重试），并记录迁移条数。
 - `update` / `delete` 必须带 `id` 和 `version`；版本冲突会被拒绝并要求重新检索。
 - `add` 前做相似检索：
@@ -127,7 +127,7 @@ Code Mode 中可在同一次 `execute` 内先等待工具完成，再引用真�
 
 每次最多扫描 10 条变更的已确认自动记忆，给每条找同类的相似记忆。候选一次提交给现有模型分类，不让模型撰写替换正文。无候选时不调用模型。进度在共享库中按项目保存，不新增表。
 
-- 只合并同标题的条目。重复内容通过校验后保留较新条目，互补内容合并原文和关联文件。超过 400 字则不合并。
+- 只合并同标题的条目。重复内容通过校验后保留较新条目，互补内容合并原文和关联文件。超过 800 字则不合并。
 - 同一标题的规则冲突时，只有能回查较新的用户原话、证据时间且明确更正为新正文，才自动归档旧条目。例如「更正：订单支付后扣减库存」。其他明确冲突保留两条记录，用 `cortex list --conflicts` 复核。
 - 不处理手动、导入、待确认或已有冲突的条目。每对变更在同一事务内完成，旧版本可用 `cortex history <id>` 查看。
 
@@ -209,7 +209,7 @@ Windows 上，`cortex list` 和 `export.ts` 以只读方式访问已有库，可
 | `autoRecall.enabled` | `true` | 每轮自动用本地嵌入召回 Top-K 正文，按消息挂载（不改动 system） |
 | `autoRecall.maxItems` | `3` | 每轮自动召回最大条数 |
 | `autoRecall.minScore` | `0.48` | 自动召回最低相关性阈值 |
-| `autoRecall.maxChars` | `1200` | 单轮自动召回正文字符预算 |
+| `autoRecall.maxChars` | `2400` | 单轮自动召回正文字符预算 |
 | `tentative.enabled` | `true` | 允许 AI 归纳+简短确认的结论先入库为待确认记忆 |
 | `tentative.ttlDays` | `14` | 待确认记忆超过该天数未被召回时自动归档 |
 | `tentative.scorePenalty` | `0.85` | 待确认记忆在召回排序中的降权系数 |
