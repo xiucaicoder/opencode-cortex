@@ -317,6 +317,70 @@ describe("auto extraction", () => {
     }
   });
 
+  it("accepts a single-pass update that carries unchanged fields from the previous memory", async () => {
+    const runtime = createTestRuntime();
+    try {
+      const title = "商城创单接口约定";
+      const oldContent = "商城创单接口 POST /api/v2/mall/order/create，必带 X-Mall-Channel，库存预扣超时 15 分钟自动释放，锁库存失败错误码 ERR_STOCK_LOCK_4009。";
+      const newContent = "商城创单接口 POST /api/v2/mall/order/create，必带 X-Mall-Channel，库存预扣超时 30 分钟自动释放（原 15 分钟），锁库存失败错误码 ERR_STOCK_LOCK_4009。";
+      runtime.embedder.set(`${title}\n${oldContent}`, 0);
+      runtime.embedder.set(`${title}\n${newContent}`, 0);
+      const config = { ...runtime.config, autoExtract: { ...runtime.config.autoExtract, minInputChars: 10, cooldownMinutes: 0 } };
+      const first = await runAutoExtraction("s1", config, {
+        service: runtime.service,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => [{ id: "m1", type: "user", text: oldContent, time: { created: 100 } }],
+        generate: async () => JSON.stringify([{
+          action: "add", kind: "knowledge", title, category: "domain_rule", content: oldContent,
+          related_files: [], confidence: "confirmed", evidence_index: 1, evidence_quote: oldContent,
+        }]),
+      });
+      expect(first.added).toBe(1);
+      const saved = (await runtime.service.listActive())[0]!;
+      const correction = "规则更正：创单接口的库存预扣超时时间原来 15 分钟自动释放，现在改成 30 分钟自动释放，其他约定不变。";
+      const second = await runAutoExtraction("s2", config, {
+        service: runtime.service,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => [{ id: "m2", type: "user", text: correction, time: { created: 200 } }],
+        generate: async () => JSON.stringify([{
+          action: "update", id: saved.id, kind: "knowledge", title, category: "domain_rule", content: newContent,
+          related_files: [], confidence: "confirmed", evidence_index: 1, evidence_quote: correction,
+        }]),
+      });
+      expect(second).toMatchObject({ status: "ok", updated: 1 });
+      expect((await runtime.service.search("商城创单接口")).map((row) => row.content)).toEqual([newContent]);
+    } finally {
+      await runtime.cleanup();
+    }
+  });
+
+  it("accepts a user-confirmed rule that repeats a value from a similar old memory", async () => {
+    const runtime = createTestRuntime();
+    try {
+      const oldTitle = "生鲜售后";
+      const oldContent = "生鲜商品售后期限是签收后 7 天";
+      runtime.embedder.set(`${oldTitle}\n${oldContent}`, 0);
+      await runtime.service.mutate({ action: "add", title: oldTitle, category: "domain_rule", content: oldContent });
+      const correction = "规则更正：普通商品售后申请期限原来签收后 180 天，现在改为 90 天，立即生效，之前 180 天的说法作废。";
+      runtime.embedder.set(correction, 0);
+      const content = "普通商品售后申请期限改为签收后 90 天，原 180 天作废；生鲜商品售后期限仍为签收后 7 天。";
+      const config = { ...runtime.config, autoExtract: { ...runtime.config.autoExtract, minInputChars: 10, cooldownMinutes: 0 } };
+      const outcome = await runAutoExtraction("s5", config, {
+        service: runtime.service,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => [{ id: "m1", type: "user", text: correction, time: { created: 100 } }],
+        generate: async () => JSON.stringify([{
+          action: "add", kind: "knowledge", title: "普通商品售后期限", category: "domain_rule", content,
+          related_files: [], confidence: "confirmed", evidence_index: 1, evidence_quote: correction,
+        }]),
+      });
+      expect(outcome).toMatchObject({ status: "ok", added: 1 });
+      expect((await runtime.service.listActive()).map((row) => row.content)).toContain(content);
+    } finally {
+      await runtime.cleanup();
+    }
+  });
+
   it("skips short increments and respects cooldown", async () => {
     const runtime = createTestRuntime();
     try {

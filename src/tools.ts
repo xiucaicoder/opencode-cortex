@@ -282,10 +282,12 @@ export async function registerMemoryTools(ctx: Context, service: MemoryService, 
           // authorization from assistant text, tool output or a previous user turn.
           if (!strictVerify) {
             const target = /记忆|记住|记下|记一下|memory_mutate|\b(?:memor(?:y|ies|ize)|remember|forget)\b/iu;
+            const correction = /(?:规则|记录)?(?:更正|纠正|修正|变更)(?:一下)?[：:，,\s]|规则变更|(?:之前|以前|原来).{0,24}(?:作废|不再|不用)/u;
             const request = action === "add" ? /记住|记下|记一下|写入|存入|加到|加入|添加|新增|保存|记录|存到|存为|收录|\b(?:add|save|store|memorize|remember)\b/iu
               : action === "update" ? /更[新正]|修改|修正|改为|改成|替换|\b(?:edit|update|change|correct)\b/iu
               : /删除|归档|移除|忘掉|忘记|\b(?:archive|delete|remove|forget)\b/iu;
-            if (!target.test(evidence) || !request.test(evidence) ||
+            const authorized = target.test(evidence) || (action !== "add" && correction.test(evidence));
+            if (!authorized || !request.test(evidence) ||
                 /(?:不要|不许|禁止|无需|别|不用).{0,12}(?:记住|记下|记忆|写入|保存|归档|删除|修改)|\b(?:don't|do not|never)\s+(?:remember|save|store|update|delete|archive|forget)\b/iu.test(evidence))
               throw new MemoryError("unverified_evidence", "请用户明确要求本次记忆操作");
           }

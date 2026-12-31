@@ -8,6 +8,7 @@ import { MAX_CONTENT_CHARS, type AutoMutation, type MemoryHit, type MemoryServic
 import {
   compatibleEvidence,
   contentGroundedInEvidence,
+  evidenceOverlapRatio,
   directUserFact,
   isUncertainEvidenceClause,
   looseEvidenceMatch,
@@ -559,10 +560,17 @@ async function groundItems(
       continue;
     }
 
+    // An update may carry unchanged fields forward from the previous memory; judge
+    // compatibility against that text plus this turn's evidence, not the new message alone.
+    const evidenceSource = evidence.role === "user" && previous
+      ? `${previous.content}\n${evidence.text}` : evidence.text;
+    // The extractor was given similar old memories as context, so a user-confirmed
+    // rule may legitimately repeat values from them (exceptions, contrasting error codes).
+    const reference = [evidenceSource, ...oldMemories.map(m => `${m.title}\n${m.content}`)].join("\n");
     const userQuoteMatched =
       evidence.role === "user" &&
       (evidence_quote ? looseEvidenceMatch(evidence.text, evidence_quote) : looseEvidenceMatch(evidence.text, item.content));
-    const userCompatible = evidence.role === "user" && compatibleEvidence(item.content, evidence.text);
+    const userCompatible = evidence.role === "user" && compatibleEvidence(item.content, reference);
 
     // If the model explicitly cites a user message that matches the quote, a direct
     // numeric/negation contradiction against that user message must be rejected outright
@@ -572,11 +580,14 @@ async function groundItems(
       continue;
     }
 
+    const userGroundedInContext = compatibleEvidence(item.content, reference) &&
+      (contentGroundedInEvidence(item.content, evidenceSource, evidence_quote) ||
+        evidenceOverlapRatio(reference, item.content) >= 0.3);
     if (
       evidence.role === "user" &&
       (isBareAdoptionReply(evidence.text) ||
         isUncertainEvidenceClause(evidence.text, evidence_quote || item.content) ||
-        !contentGroundedInEvidence(item.content, evidence.text, evidence_quote))
+        !userGroundedInContext)
     ) {
       reject("uncertain_user");
       continue;
@@ -646,8 +657,8 @@ async function groundItems(
         // recovers the verbatim original material instead of only the assistant's summary.
         sourceMessage = prevUser!;
       } else if (
-        !compatibleEvidence(item.content, evidence.text) ||
-        !contentGroundedInEvidence(item.content, evidence.text, evidence_quote)
+        !compatibleEvidence(item.content, evidenceSource) ||
+        !contentGroundedInEvidence(item.content, evidenceSource, evidence_quote)
       ) {
         reject("evidence_incompatible");
         continue;

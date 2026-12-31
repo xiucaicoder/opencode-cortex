@@ -153,6 +153,15 @@ function bigrams(text: string): string[] {
   return result;
 }
 
+/** Share of content bigrams found in a trusted context; used for AI-expanded summaries. */
+export function evidenceOverlapRatio(sourceText: string, content: string): number {
+  const source = normalizeForMatch(sourceText);
+  const target = normalizeForMatch(content);
+  const grams = [...new Set(bigrams(target))];
+  if (grams.length === 0) return 0;
+  return grams.filter((gram) => source.includes(gram)).length / grams.length;
+}
+
 /**
  * Relaxed evidence matcher tolerant of punctuation/whitespace differences and
  * light paraphrasing from smaller open-source models, while still rejecting

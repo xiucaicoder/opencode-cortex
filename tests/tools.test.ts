@@ -324,7 +324,7 @@ describe("tool registration", () => {
         getMessages: async () => [
           { id: "a0", type: "assistant", text: previous },
           { id: "u1", type: "user", text: request, time: {
-            created: request.startsWith("归档") ? 30 : request.startsWith("更新") ? 20 : 10,
+            created: request.startsWith("归档") ? 40 : request.startsWith("规则更正") ? 20 : request.startsWith("把代码") ? 30 : 10,
           } },
         ],
         verify: async () => {
@@ -368,13 +368,20 @@ describe("tool registration", () => {
       expect(manual.success).toBe(true);
       expect((await runtime.service.getActive(manual.id))?.source_ref).toBe("local:assistant");
       expect((await runtime.service.getSourceSnapshot(manual.id))?.messages[0]?.text).toBe(previous);
-      request = "更新这条记忆";
+      request = "规则更正：费用服务的请求头改为 X-Fees-New，之前的说法作废。";
       const updated = await mutate.execute({
         action: "update", id: manual.id, version: 1, title: "蓝桥费用", category: "domain_rule",
         content: "费用服务使用请求头 X-Fees-New。",
       }, { sessionID: "s2", messageID: "a3" });
       expect(JSON.parse(updated.content)).toMatchObject({ success: true, version: 2 });
-      expect(await runtime.service.getSourceSnapshot(manual.id)).toBeNull();
+      expect((await runtime.service.getSourceSnapshot(manual.id))?.messages[0]?.text).toBe(request);
+      const snapBefore = await runtime.service.getSourceSnapshot(manual.id);
+      request = "把代码里的超时改一下";
+      expect((await mutate.execute({
+        action: "update", id: manual.id, version: 2, title: "蓝桥费用", category: "domain_rule",
+        content: "费用服务使用请求头 X-Fees-New。",
+      }, { sessionID: "s2", messageID: "a3" })).content).toContain("unverified_evidence");
+      expect(await runtime.service.getSourceSnapshot(manual.id)).toEqual(snapBefore);
       request = "归档这条记忆";
       const archive = async (version: number) => JSON.parse((await mutate.execute({
         action: "delete", id: manual.id, version,
