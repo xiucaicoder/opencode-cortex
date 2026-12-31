@@ -16,6 +16,11 @@ export type Activity = {
   title: string; detail: string;
 };
 
+/** Session counters must match the visible live list, not historical totals. */
+export function withLiveCounts(state: Activity, live: SessionHistory): Activity {
+  return { ...state, recalled: live.recalled.length, added: live.added.length };
+}
+
 /** Refresh snapshots from live rows and drop entries that are archived or gone. */
 export async function liveHistory(
   history: SessionHistory,

@@ -2,7 +2,7 @@ import { explicitAdoption, parseExtractionItems } from "../src/extraction.js";
 import { expect, test } from "bun:test";
 import { createTestRuntime } from "./helpers.js";
 import { managerRequest, trackExtraction } from "../src/manager.js";
-import { liveHistory } from "../src/activity.js";
+import { liveHistory, withLiveCounts } from "../src/activity.js";
 import { dream } from "../src/dream.js";
 import { reportText, filterEntries, listOffset, sourceSession, experienceText, inspectHistoryItem, type Filter } from "../src/management-ui.js";
 
@@ -135,6 +135,15 @@ test("experience sections and links only display information available in the or
   expect(sourceSession("opencode-session:ses_test123/message:msg_abc")).toBe("ses_test123");
   expect(sourceSession("opencode-session:../../path/message:msg_abc")).toBeUndefined();
   expect(sourceSession(null)).toBeUndefined();
+});
+
+test("sidebar counters follow live entries after archiving", () => {
+  const state = { total: 10, phase: "已记住 1 条", due: 0, recalled: 5, added: 3, updated: 2, title: "t", detail: "d" };
+  const live = {
+    recalled: [{ id: "a", title: "A", content: "a", at: 1, trigger: "提问" }],
+    added: [],
+  };
+  expect(withLiveCounts(state, live)).toEqual({ ...state, recalled: 1, added: 0 });
 });
 
 test("sidebar history hides archived entries and refreshes edited content", async () => {

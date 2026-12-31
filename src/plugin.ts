@@ -1,6 +1,6 @@
 import { LEARN_PROMPT, ToolReceipts } from "./learning.js";
 import { managerRequest } from "./manager.js";
-import { Activities, activityRpc, liveHistory } from "./activity.js";
+import { Activities, activityRpc, liveHistory, withLiveCounts } from "./activity.js";
 import { dream } from "./dream.js";
 import { ExtractionQueue } from "./extraction-queue.js";
 import { readFileSync } from "node:fs";
@@ -69,7 +69,14 @@ const OpenCodeCortexPlugin: Plugin = {
       history: async id => JSON.stringify(await liveHistory(
         activity.history(String(id)), memoryId => runtime.store.getById(memoryId)
       )),
-      read: async id => JSON.stringify({ ...activity.get(String(id)), total: await runtime.store.countActive() }),
+      read: async id => {
+        const sid = String(id);
+        const live = await liveHistory(activity.history(sid), memoryId => runtime.store.getById(memoryId));
+        return JSON.stringify({
+          ...withLiveCounts(activity.get(sid), live),
+          total: await runtime.store.countActive(),
+        });
+      },
     }).catch(() => { log("activity RPC unavailable"); });
 
     // Session-level system prompt snapshot: frozen for the session lifetime when
