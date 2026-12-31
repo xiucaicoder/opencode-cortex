@@ -1,6 +1,6 @@
 import { extname, isAbsolute, relative, resolve } from "node:path";
 import { procedures, incompleteResult, type SessionPart } from "./procedure.js";
-import type { RawSessionMessage } from "./extraction.js";
+import { buildSourceSnapshot, toExtractMessages, type RawSessionMessage } from "./extraction.js";
 import { MemoryError } from "./errors.js";
 import { redactSecrets } from "./secrets.js";
 import { directUserFact, compatibleEvidence, isUncertainEvidenceClause, sessionSourceRef } from "./evidence.js";
@@ -240,7 +240,10 @@ export async function learn(service: MemoryService, args: LearnArgs, raw: RawSes
   const item: AutoMutation = proof ?? { action: "add", kind: kind === "script" ? undefined : kind, title, category,
     content: original ? quote : args.content, related_files, source_ref, evidence_at: user.time?.created || Date.now(),
     tentative: !original && !verification?.checked };
-  const result = await service.learn(item, script);
+  const source = kind === "knowledge"
+    ? buildSourceSnapshot(toExtractMessages(turn), user.id, item.content, patterns)
+    : undefined;
+  const result = await service.learn(item, script, source);
   return { result: { ...result, tentative: !!item.tentative }, entry: { id: result.id, title: item.title, content: item.content } };
 }
 

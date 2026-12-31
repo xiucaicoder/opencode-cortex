@@ -4,13 +4,14 @@ import { supportsConclusion, type ToolSupport, readbackEvidence, procedures, rec
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CortexConfig } from "./config.js";
-import { MAX_CONTENT_CHARS, type AutoMutation, type MemoryHit, type MemoryService } from "./memory-service.js";
+import { MAX_CONTENT_CHARS, type AutoMutation, type MemoryHit, type MemoryService, type SourceSnapshot } from "./memory-service.js";
 import {
   compatibleEvidence,
   contentGroundedInEvidence,
   directUserFact,
   isUncertainEvidenceClause,
   looseEvidenceMatch,
+  parseSessionSourceRef,
   sessionSourceRef,
   type EvidenceReview,
   type VerifyEvidence,
@@ -80,6 +81,63 @@ export type ExtractionOutcome = {
   candidates?: number;
   rejected?: Record<string, number>;
 };
+
+export const SOURCE_SNAPSHOT_MAX_CHARS = 12000;
+
+/**
+ * Capture a redacted, bounded snapshot of the originating turn when it holds
+ * substantially more detail than the saved summary, so `source_id` readback
+ * survives OpenCode session compaction or deletion.
+ */
+export function buildSourceSnapshot(
+  messages: ExtractMessage[],
+  anchorID: string,
+  summaryContent: string,
+  blockedPatterns: string[],
+  maxChars = SOURCE_SNAPSHOT_MAX_CHARS
+): SourceSnapshot | undefined {
+  const index = messages.findIndex((message) => message.id === anchorID);
+  if (index < 0) return undefined;
+  const anchor = messages[index]!;
+  const selected: ExtractMessage[] = [];
+  if (anchor.role === "assistant") {
+    const previousUser = messages.slice(0, index).findLast((message) => message.role === "user");
+    if (previousUser) selected.push(previousUser);
+    selected.push(anchor);
+  } else {
+    selected.push(anchor);
+    const next = messages[index + 1];
+    if (next?.role === "assistant") selected.push(next);
+  }
+  const redacted = selected.map((message) => ({
+    id: message.id,
+    role: message.role,
+    text: redactSecrets(message.text, blockedPatterns).text,
+  }));
+  const totalChars = redacted.reduce((sum, message) => sum + [...message.text].length, 0);
+  if (totalChars <= [...summaryContent].length + 120) return undefined;
+  let remaining = maxChars;
+  let truncated = false;
+  const out: Array<{ id: string; role: string; text: string }> = [];
+  for (const [position, message] of redacted.entries()) {
+    const points = [...message.text];
+    if (points.length > remaining) {
+      if (remaining > 0) {
+        out.push({ id: message.id, role: message.role, text: points.slice(0, remaining).join("") });
+        remaining = 0;
+      }
+      truncated = true;
+      break;
+    }
+    out.push(message);
+    remaining -= points.length;
+    if (remaining === 0) {
+      if (position < redacted.length - 1) truncated = true;
+      break;
+    }
+  }
+  return out.length > 0 ? { messages: out, truncated } : undefined;
+}
 
 export function toExtractMessages(messages: RawSessionMessage[]): ExtractMessage[] {
   const result: ExtractMessage[] = [];
@@ -563,6 +621,7 @@ async function groundItems(
       directUserFact(evidence.text, evidence_quote, item.content);
     const isConfirmed = userQuoteMatched && userCompatible && (confidence !== "tentative" || original);
     if (original) item.content = evidence_quote;
+    let sourceMessage = evidence;
     if (!isConfirmed) {
       if (!tentativeEnabled) {
         reject(evidence.role !== "user" ? "evidence_role" : !userCompatible ? "evidence_incompatible" : "evidence_quote");
@@ -611,6 +670,9 @@ async function groundItems(
           reject("evidence_incompatible");
           continue;
         }
+        // Anchor to the user's original pasted doc/spec so post-compaction message.get
+        // recovers the verbatim original material instead of only the assistant's summary.
+        sourceMessage = prevUser!;
       } else if (
         !compatibleEvidence(item.content, evidence.text) ||
         !contentGroundedInEvidence(item.content, evidence.text, evidence_quote)
@@ -630,8 +692,8 @@ async function groundItems(
         ...item,
         related_files: relatedFiles,
         version: previous?.version,
-        source_ref: sessionSourceRef(sessionID, evidence.id),
-        evidence_at: evidence.created || undefined,
+        source_ref: sessionSourceRef(sessionID, sourceMessage.id),
+        evidence_at: sourceMessage.created || evidence.created || undefined,
         tentative: !isConfirmed,
       },
       review: {
@@ -926,8 +988,15 @@ export async function runAutoExtraction(
         log("auto extraction: dry run captured", { captured, skipped, ...diag() });
         return { status: "ok", added: 0, updated: 0, skippedItems: skipped, dryRun: true, captured, hasMore: increment.hasMore };
       }
+      const sources = new Map<AutoMutation, SourceSnapshot>();
+      for (const item of items) {
+        const parsedRef = parseSessionSourceRef(item.source_ref);
+        if (!parsedRef) continue;
+        const snapshot = buildSourceSnapshot(allMessages, parsedRef.messageID, item.content, config.blockedPatterns);
+        if (snapshot) sources.set(item, snapshot);
+      }
       const applied = await timed("write", () =>
-        deps.service.applyExtractionBatch(sessionID, cursor, increment.next, completedAt, items, scripts, watermarkAt)
+        deps.service.applyExtractionBatch(sessionID, cursor, increment.next, completedAt, items, scripts, watermarkAt, sources)
       );
       if (!applied) return { status: "skipped", reason: "progress_changed" };
       const { added, updated, conflicts } = applied;

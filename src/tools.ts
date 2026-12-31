@@ -127,44 +127,61 @@ async function readMemorySource(
   if (!item) throw new MemoryError("not_found", `记忆 ${sourceID} 不存在或已归档`, { id: sourceID });
   const base = { id: item.id, title: item.title, content: item.content };
   const parsed = parseSessionSourceRef(item.source_ref);
-  if (!parsed) {
-    log("memory source read", {
-      source_id: item.id, hit: false, original_available: false, chars: 0, ms: Date.now() - started,
-    });
-    return { ...base, original_available: false, note: "该记忆无原始会话引用，以上为当前完整正文" };
+  let selected: Array<{ id: string; role: string; text: string }> = [];
+  let via: "context" | "snapshot" = "context";
+  let snapshotTruncated = false;
+  let sessionUnavailable = false;
+  if (parsed) {
+    try {
+      const messages = toExtractMessages(await deps.getMessages(parsed.sessionID));
+      const index = messages.findIndex((message) => message.id === parsed.messageID);
+      if (index >= 0) {
+        const anchor = messages[index]!;
+        if (anchor.role === "assistant") {
+          const previousUser = messages.slice(0, index).findLast((message) => message.role === "user");
+          if (previousUser) selected.push({ id: previousUser.id, role: previousUser.role, text: previousUser.text });
+          selected.push({ id: anchor.id, role: anchor.role, text: anchor.text });
+        } else {
+          selected.push({ id: anchor.id, role: anchor.role, text: anchor.text });
+          const next = messages[index + 1];
+          if (next?.role === "assistant") selected.push({ id: next.id, role: next.role, text: next.text });
+        }
+      }
+    } catch {
+      sessionUnavailable = true;
+    }
   }
-  let raw: RawSessionMessage[];
-  try {
-    raw = await deps.getMessages(parsed.sessionID);
-  } catch {
+  // Pre-compaction or deleted sessions drop out of session.context(); fall back to the
+  // bounded, redacted snapshot saved beside the memory when the turn held extra detail.
+  if (selected.length === 0) {
+    const snapshot = await service.getSourceSnapshot(item.id);
+    if (snapshot && snapshot.messages.length > 0) {
+      selected = snapshot.messages;
+      snapshotTruncated = snapshot.truncated;
+      via = "snapshot";
+      sessionUnavailable = false;
+    }
+  }
+  if (selected.length === 0) {
+    if (!parsed) {
+      log("memory source read", {
+        source_id: item.id, hit: false, original_available: false, chars: 0, ms: Date.now() - started,
+      });
+      return { ...base, original_available: false, note: "该记忆无原始会话引用，以上为当前完整正文" };
+    }
+    const reason = sessionUnavailable ? "session_unavailable" : "message_missing";
     log("memory source read", {
-      source_id: item.id, hit: true, original_available: false, reason: "session_unavailable",
+      source_id: item.id, hit: true, original_available: false, reason,
       chars: 0, ms: Date.now() - started,
     });
-    return { ...base, original_available: false, note: "来源会话不可用，以上为当前完整正文" };
-  }
-  const messages = toExtractMessages(raw);
-  const index = messages.findIndex((message) => message.id === parsed.messageID);
-  if (index < 0) {
-    log("memory source read", {
-      source_id: item.id, hit: true, original_available: false, reason: "message_missing",
-      chars: 0, ms: Date.now() - started,
-    });
-    return { ...base, original_available: false, note: "未在来源会话中找到原始消息，以上为当前完整正文" };
-  }
-  const anchor = messages[index]!;
-  const selected: ExtractMessage[] = [];
-  if (anchor.role === "assistant") {
-    const previousUser = messages.slice(0, index).findLast((message) => message.role === "user");
-    if (previousUser) selected.push(previousUser);
-    selected.push(anchor);
-  } else {
-    selected.push(anchor);
-    const next = messages[index + 1];
-    if (next?.role === "assistant") selected.push(next);
+    return {
+      ...base,
+      original_available: false,
+      note: sessionUnavailable ? "来源会话不可用，以上为当前完整正文" : "未在来源会话中找到原始消息，以上为当前完整正文",
+    };
   }
   let remaining = SOURCE_READ_MAX_CHARS;
-  let truncated = false;
+  let truncated = snapshotTruncated;
   let chars = 0;
   const out: Array<{ id: string; role: string; text: string }> = [];
   for (const [position, message] of selected.entries()) {
@@ -188,7 +205,7 @@ async function readMemorySource(
     }
   }
   log("memory source read", {
-    source_id: item.id, hit: true, original_available: true, chars, truncated, ms: Date.now() - started,
+    source_id: item.id, hit: true, original_available: true, via, chars, truncated, ms: Date.now() - started,
   });
   return { ...base, original_available: true, messages: out, truncated };
 }

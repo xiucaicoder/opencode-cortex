@@ -101,6 +101,11 @@ export interface TitleEntry {
   recent?: boolean;
 }
 
+export interface SourceSnapshot {
+  messages: Array<{ id: string; role: string; text: string }>;
+  truncated: boolean;
+}
+
 export interface AutoMutation extends VerifiedMutation {
   action: "add" | "update";
   id?: string;
@@ -457,7 +462,7 @@ export class MemoryService {
       !this.config.autoCaptureDryRun && !this.config.autoExtract.verifyEnabled && !this.config.toolMutate.verifyEnabled;
   }
 
-  async learn(input: AutoMutation, script?: ScriptAttachment): Promise<MutateResult> {
+  async learn(input: AutoMutation, script?: ScriptAttachment, source?: SourceSnapshot): Promise<MutateResult> {
     if (!this.learningEnabled || input.action !== "add" || typeof input.tentative !== "boolean")
       throw new MemoryError("learning_disabled", "当前配置不允许主动学习");
     await this.ready();
@@ -474,6 +479,7 @@ export class MemoryService {
         const saved = await service.add(input, "auto", vector, input, !!script);
         await tx.recordActivity("learn", { added: 1 });
         if (script) await tx.setMeta("script." + saved.id, JSON.stringify(script));
+        if (source) await tx.setMeta("source." + saved.id, JSON.stringify(source));
         return saved;
       } catch (e) {
         if (e instanceof MemoryError && e.code === "possible_conflict") return e;
@@ -482,6 +488,24 @@ export class MemoryService {
     });
     if (result instanceof MemoryError) throw result;
     return result;
+  }
+
+  async getSourceSnapshot(id: string): Promise<SourceSnapshot | null> {
+    const item = await this.getActive(id);
+    if (!item) return null;
+    const raw = await this.store.getMeta("source." + id);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<SourceSnapshot>;
+      if (!Array.isArray(parsed.messages) || parsed.messages.length === 0) return null;
+      return {
+        messages: parsed.messages.filter((m): m is { id: string; role: string; text: string } =>
+          Boolean(m && typeof m.id === "string" && typeof m.role === "string" && typeof m.text === "string")),
+        truncated: Boolean(parsed.truncated),
+      };
+    } catch {
+      return null;
+    }
   }
 
   async script(id: string): Promise<ScriptAttachment> {
@@ -642,7 +666,8 @@ ${requiredString(input.content, "content")}`);
     at: number | null,
     items: AutoMutation[],
     scripts?: ReadonlyMap<AutoMutation, ScriptAttachment>,
-    watermarkAt: number | null = null
+    watermarkAt: number | null = null,
+    sources?: ReadonlyMap<AutoMutation, SourceSnapshot>
   ): Promise<{ added: number; updated: number; skipped: number; conflicts: number; duplicates: number; additions: Snapshot[]; lastTitle?: string } | null> {
     await this.ready();
 
@@ -685,11 +710,15 @@ ${requiredString(input.content, "content")}`);
             }
             const saved = await service.add(input, "auto", vector, input, !!script);
             if (script) await store.setMeta("script." + saved.id, JSON.stringify(script));
+            const source = sources?.get(input);
+            if (source) await store.setMeta("source." + saved.id, JSON.stringify(source));
             result.additions.push({ id: saved.id, title: input.title, content: input.content });
             result.added++;
             Object.assign(result, { lastTitle: input.title });
           } else {
             await service.update(input, "auto", vector, input);
+            const source = sources?.get(input);
+            if (source && input.id) await store.setMeta("source." + input.id, JSON.stringify(source));
             result.updated++;
           }
         } catch (error) {

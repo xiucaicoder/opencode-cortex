@@ -669,6 +669,6 @@ it("grounds an assistant summary of a pasted interface doc as tentative without 
     const [saved] = await runtime.service.listActive();
     expect(saved?.tentative).toBe(true);
     expect(saved?.content).toBe(content);
-    expect(saved?.source_ref).toBe("opencode-session:doc-summary/message:a-sum");
+    expect(saved?.source_ref).toBe("opencode-session:doc-summary/message:u-doc");
   } finally { await runtime.cleanup(); }
 });

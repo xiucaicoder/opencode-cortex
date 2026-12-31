@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Context } from "@opencode/plugin/promise/plugin";
+import { runAutoExtraction } from "../src/extraction.js";
 import { registerMemoryTools } from "../src/tools.js";
 import { createTestRuntime } from "./helpers.js";
 
@@ -190,9 +191,66 @@ describe("tool registration", () => {
       expect(unavailable).toMatchObject({ content: "来源会话丢失", original_available: false });
       expect(unavailable.note).toBeTruthy();
 
+      // Compaction or session deletion drops the message from session.context(),
+      // so source_id falls back to the redacted local snapshot saved beside the memory.
+      const compactedDoc =
+        "商城统一下单接口 v2 规范：POST /api/v2/mall/order/create，Header X-Mall-Channel，必填 skuId/quantity/couponCode/idempotencyKey，超时 15 分钟自动释放，锁库存错误码 ERR_STOCK_LOCK_4009。" +
+        "补充详细字段说明：".repeat(30) +
+        "第 23 字段 extraPromoTag 仅 VIP3+ 渠道必填，最长 32 字符，错误码 ERR_VIP_PROMO_4023；测试凭据 password: secret9999";
+      const extracted = await runAutoExtraction("s-compacted", runtime.config, {
+        service: runtime.service,
+        readPrompt: () => "PROMPT",
+        getMessages: async () => [
+          { id: "u-pre", type: "user", text: compactedDoc, time: { created: 10 } },
+          {
+            id: "a-pre",
+            type: "assistant",
+            text: "已整理商城统一下单接口 POST /api/v2/mall/order/create，超时 15 分钟释放，锁库存错误码 ERR_STOCK_LOCK_4009。",
+            time: { created: 11 },
+          },
+        ],
+        generate: async () =>
+          JSON.stringify([
+            {
+              action: "add",
+              title: "商城下单v2摘要",
+              kind: "knowledge",
+              category: "domain_rule",
+              content: "商城统一下单接口 POST /api/v2/mall/order/create，超时 15 分钟释放，锁库存错误码 ERR_STOCK_LOCK_4009。",
+              related_files: [],
+              confidence: "confirmed",
+              evidence_index: 2,
+              evidence_quote: "商城统一下单接口 POST /api/v2/mall/order/create，超时 15 分钟释放，锁库存错误码 ERR_STOCK_LOCK_4009。",
+            },
+          ]),
+      });
+      expect(extracted.added).toBe(1);
+      const compactedId = extracted.additions![0]!.id;
+
+      added.length = 0;
+      await registerMemoryTools(ctx, runtime.service, {
+        getMessages: async () => [{ id: "u-post", type: "user", text: "压缩后的新消息" }],
+        blockedPatterns: [],
+        onWrite: () => {},
+      });
+      const compactedSearch = added.find((tool) => tool.name === "memory_search")!;
+      const recovered = JSON.parse((await compactedSearch.execute({ source_id: compactedId }, {})).content) as {
+        original_available: boolean; messages: Array<{ id: string; role: string; text: string }>; truncated: boolean;
+      };
+      expect(recovered.original_available).toBe(true);
+      expect(recovered.truncated).toBe(false);
+      expect(recovered.messages.map((m) => m.id)).toEqual(["u-pre", "a-pre"]);
+      expect(recovered.messages[0]!.text).toContain("extraPromoTag");
+      expect(recovered.messages[0]!.text).toContain("ERR_VIP_PROMO_4023");
+      expect(recovered.messages[0]!.text).not.toContain("secret9999");
+      expect(recovered.messages[0]!.text).toContain("[REDACTED]");
+
       const logText = readFileSync(join(dirname(runtime.config.storagePath), "test.log"), "utf-8");
       expect(logText).toContain("memory source read");
+      expect(logText).toContain('"via":"snapshot"');
       expect(logText).not.toContain("abc12345");
+      expect(logText).not.toContain("secret9999");
+      expect(logText).not.toContain("extraPromoTag");
       expect(logText).not.toContain("详细说明");
       expect(logText).not.toContain("退款接口当前摘要");
     } finally {
